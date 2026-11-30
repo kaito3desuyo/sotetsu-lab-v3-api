@@ -1,12 +1,24 @@
-import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
+import {
+    Body,
+    Controller,
+    Get,
+    Param,
+    Put,
+    Query,
+    UseGuards,
+} from '@nestjs/common';
 import { AuthGuard } from '../../../core/modules/auth/auth.guard.js';
 import { CACHE_CONTROL } from '../../../core/modules/cache-control/cache-control.constants.js';
 import { CacheControl } from '../../../core/modules/cache-control/cache-control.decorator.js';
+import { RBAC } from '../../../core/modules/rbac/rbac.decorator.js';
 import { RBACGuard } from '../../../core/modules/rbac/rbac.guard.js';
+import { Role } from '../../../core/modules/rbac/role.enum.js';
+import { ReplaceFormationModificationsDto } from '../usecase/dtos/replace-formation-modifications.dto.js';
 import { FormationDetailsDto } from '../usecase/dtos/formation-details.dto.js';
 import { FormationV3Service } from '../usecase/formation.v3.service.js';
 import { DateParam } from '../usecase/params/date.param.js';
 import { FormationFindManyBySpecificPeriodParam } from '../usecase/params/formation-find-many-by-specific-period.param.js';
+import { FormationIdParam } from '../usecase/params/formation-id.param.js';
 import { FormationNumberParam } from '../usecase/params/formation-number.param.js';
 
 @Controller()
@@ -66,5 +78,21 @@ export class FormationV3Controller {
         });
 
         return result;
+    }
+
+    /**
+     * 編成の行の車両の改造の記録を、渡した内容で全部置き換える（MANAGER だけ・docs/adr/0020-vehicle-modifications.md）。
+     * 置き換えたあとの行を `include=vehicleFormations.vehicle.modifications` と同じ形で返す。
+     */
+    @Put('/:formationId/modifications')
+    @RBAC(Role.MANAGER)
+    async replaceModifications(
+        @Param() param: FormationIdParam,
+        @Body() body: ReplaceFormationModificationsDto,
+    ): Promise<FormationDetailsDto> {
+        return this.formationV3Service.replaceModifications({
+            formationId: param.formationId,
+            records: body.records,
+        });
     }
 }

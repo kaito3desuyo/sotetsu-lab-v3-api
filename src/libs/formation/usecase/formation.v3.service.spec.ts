@@ -1,6 +1,8 @@
 import type { MockedFunction } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { UseCaseError } from '../../../core/classes/custom-error.js';
+import { FormationModificationsCommand } from '../infrastructure/commands/formation-modifications.command.js';
 import { FormationQuery } from '../infrastructure/queries/formation.query.js';
 import { FormationDetailsDto } from './dtos/formation-details.dto.js';
 import { FormationV3Service } from './formation.v3.service.js';
@@ -15,13 +17,17 @@ const mockFormationQuery = {
     findManyBySpecificPeriodWithSelection: vi.fn() as AnyMock,
     findManyByFormationNumber: vi.fn() as AnyMock,
     findManyByFormationNumberWithSelection: vi.fn() as AnyMock,
+    findOneById: vi.fn() as AnyMock,
 };
+
+const mockCommand = { replace: vi.fn() as AnyMock };
 
 async function buildService(): Promise<FormationV3Service> {
     const module: TestingModule = await Test.createTestingModule({
         providers: [
             FormationV3Service,
             { provide: FormationQuery, useValue: mockFormationQuery },
+            { provide: FormationModificationsCommand, useValue: mockCommand },
         ],
     }).compile();
 
@@ -147,5 +153,79 @@ describe('FormationV3Service - 選択', () => {
                 include: 'operationSightings',
             }),
         ).rejects.toThrow(BadRequestException);
+    });
+});
+
+describe('FormationV3Service - replaceModifications', () => {
+    let service: FormationV3Service;
+    const FORMATION_ID = '11111111-1111-4111-8111-111111111111';
+    const V1 = '22222222-2222-4222-8222-222222222222';
+    const V2 = '33333333-3333-4333-8333-333333333333';
+    const OTHER = '44444444-4444-4444-8444-444444444444';
+    const row = {
+        formationId: FORMATION_ID,
+        vehicleFormations: [{ vehicleId: V1 }, { vehicleId: V2 }],
+    };
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        service = await buildService();
+    });
+
+    it('無い id は NotFoundException で、command は呼ばない', async () => {
+        mockFormationQuery.findOneById.mockResolvedValue(null);
+        await expect(
+            service.replaceModifications({
+                formationId: FORMATION_ID,
+                records: [],
+            }),
+        ).rejects.toThrow(NotFoundException);
+        expect(mockCommand.replace).not.toHaveBeenCalled();
+    });
+
+    it('行の車両 id を domain に渡し command を 1 回呼び、読み直して返す', async () => {
+        const reread = { formationId: FORMATION_ID };
+        mockFormationQuery.findOneById
+            .mockResolvedValueOnce(row)
+            .mockResolvedValueOnce(reread);
+        mockCommand.replace.mockResolvedValue(undefined);
+
+        const result = await service.replaceModifications({
+            formationId: FORMATION_ID,
+            records: [{ vehicleId: V1, kind: 'renewal', modifiedOn: null }],
+        });
+
+        expect(mockCommand.replace).toHaveBeenCalledTimes(1);
+        const domain = mockCommand.replace.mock.calls[0][0];
+        expect(domain.getVehicleIds()).toEqual([V1, V2]);
+        expect(domain.getRecords()).toEqual([
+            {
+                vehicleId: V1,
+                modifiedOn: null,
+                kind: 'renewal',
+                value: null,
+                description: null,
+            },
+        ]);
+        expect(mockFormationQuery.findOneById).toHaveBeenNthCalledWith(1, {
+            id: FORMATION_ID,
+            include: 'vehicleFormations',
+        });
+        expect(mockFormationQuery.findOneById).toHaveBeenNthCalledWith(2, {
+            id: FORMATION_ID,
+            include: 'vehicleFormations.vehicle.modifications',
+        });
+        expect(result).toBe(reread);
+    });
+
+    it('行に無い vehicleId は UseCaseError で、command は呼ばない', async () => {
+        mockFormationQuery.findOneById.mockResolvedValue(row);
+        await expect(
+            service.replaceModifications({
+                formationId: FORMATION_ID,
+                records: [{ vehicleId: OTHER, kind: 'renewal' }],
+            }),
+        ).rejects.toThrow(UseCaseError);
+        expect(mockCommand.replace).not.toHaveBeenCalled();
     });
 });

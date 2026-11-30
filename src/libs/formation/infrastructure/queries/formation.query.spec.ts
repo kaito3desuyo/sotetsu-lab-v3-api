@@ -16,6 +16,7 @@ dayjs.extend(customParseFormat);
 type AnyMock = MockedFunction<(...args: any[]) => any>;
 
 const mockGetMany: AnyMock = vi.fn();
+const mockGetOne: AnyMock = vi.fn();
 
 function buildChainableQueryBuilder(): any {
     const qb: any = {};
@@ -32,6 +33,7 @@ function buildChainableQueryBuilder(): any {
         qb[method] = vi.fn().mockReturnValue(qb);
     }
     qb.getMany = mockGetMany;
+    qb.getOne = mockGetOne;
     return qb;
 }
 
@@ -337,5 +339,45 @@ describe('FormationQuery - 選択の取得', () => {
             expect.anything(),
             expect.anything(),
         );
+    });
+});
+
+describe('FormationQuery - findOneById', () => {
+    let query: FormationQuery;
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        currentQueryBuilder = buildChainableQueryBuilder();
+        mockCreateQueryBuilder.mockReturnValue(currentQueryBuilder);
+        query = await buildQuery();
+    });
+
+    it('無ければ null', async () => {
+        mockGetOne.mockResolvedValue(null);
+        expect(await query.findOneById({ id: 'f1' })).toBeNull();
+        expect(currentQueryBuilder.where).toHaveBeenCalledWith(
+            'formation.id = :id',
+            { id: 'f1' },
+        );
+    });
+
+    it('include に挙げた関連だけを結合し、改造の記録は古い順', async () => {
+        mockGetOne.mockResolvedValue({ id: 'f1', vehicleFormations: [] });
+        const result = await query.findOneById({
+            id: 'f1',
+            include: 'vehicleFormations.vehicle.modifications',
+        });
+        expect(result?.formationId).toBe('f1');
+        expect(currentQueryBuilder.addOrderBy).toHaveBeenCalledWith(
+            'modifications.modified_on',
+            'ASC',
+            'NULLS FIRST',
+        );
+    });
+
+    it('include が無ければ結合しない', async () => {
+        mockGetOne.mockResolvedValue({ id: 'f1' });
+        await query.findOneById({ id: 'f1' });
+        expect(currentQueryBuilder.leftJoin).not.toHaveBeenCalled();
     });
 });

@@ -2,6 +2,8 @@ import { ValidationPipe } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import { RBAC_KEY } from '../../../core/modules/rbac/rbac.decorator.js';
+import { Role } from '../../../core/modules/rbac/role.enum.js';
 import { AuthGuard } from '../../../core/modules/auth/auth.guard.js';
 import { CacheControlModule } from '../../../core/modules/cache-control/cache-control.module.js';
 import { RBACGuard } from '../../../core/modules/rbac/rbac.guard.js';
@@ -20,6 +22,7 @@ describe('FormationV3Controller（日付・期間の検証）', () => {
         findManyBySpecificDate: vi.fn(),
         findManyBySpecificPeriod: vi.fn(),
         findManyByFormationNumber: vi.fn(),
+        replaceModifications: vi.fn(),
     };
 
     beforeAll(async () => {
@@ -114,5 +117,51 @@ describe('FormationV3Controller（日付・期間の検証）', () => {
         const res = await request(app.getHttpServer()).get(path);
         expect(res.status).toBe(UNPROCESSABLE);
         expect(service.findManyByFormationNumber).not.toHaveBeenCalled();
+    });
+
+    describe('PUT /:formationId/modifications', () => {
+        const ID = '11111111-1111-4111-8111-111111111111';
+        const V1 = '22222222-2222-4222-8222-222222222222';
+
+        it('MANAGER だけに許す', () => {
+            expect(
+                Reflect.getMetadata(
+                    RBAC_KEY,
+                    FormationV3Controller.prototype.replaceModifications,
+                ),
+            ).toEqual([Role.MANAGER]);
+        });
+
+        it('200 で formationId と records を渡す', async () => {
+            service.replaceModifications.mockResolvedValue({ id: ID });
+            const res = await request(app.getHttpServer())
+                .put(`/${ID}/modifications`)
+                .send({
+                    records: [
+                        { vehicleId: V1, kind: 'renewal', modifiedOn: null },
+                    ],
+                });
+            expect(res.status).toBe(200);
+            expect(service.replaceModifications).toHaveBeenCalledTimes(1);
+            expect(
+                service.replaceModifications.mock.calls[0][0].formationId,
+            ).toBe(ID);
+        });
+
+        it('formationId が UUID でなければ 422', async () => {
+            const res = await request(app.getHttpServer())
+                .put('/garbage/modifications')
+                .send({ records: [] });
+            expect(res.status).toBe(UNPROCESSABLE);
+            expect(service.replaceModifications).not.toHaveBeenCalled();
+        });
+
+        it('records の違反は 422', async () => {
+            const res = await request(app.getHttpServer())
+                .put(`/${ID}/modifications`)
+                .send({ records: [{ vehicleId: V1, kind: 'paint' }] });
+            expect(res.status).toBe(UNPROCESSABLE);
+            expect(service.replaceModifications).not.toHaveBeenCalled();
+        });
     });
 });
