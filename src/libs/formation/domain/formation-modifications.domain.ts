@@ -41,6 +41,15 @@ export class FormationModifications extends AggregatedRoot<IFormationModificatio
         const vehicleIds = new Set(props.vehicleIds);
 
         for (const record of props.records) {
+            if (
+                !(MODIFICATION_KINDS as readonly string[]).includes(record.kind)
+            ) {
+                throw new UseCaseError('改造の種類が正しくありません', {
+                    formationId: props.formationId,
+                    vehicleId: record.vehicleId,
+                    kind: record.kind,
+                });
+            }
             if (!vehicleIds.has(record.vehicleId)) {
                 throw new UseCaseError(
                     'この編成の行に含まれない車両の改造は記録できません',
@@ -67,15 +76,17 @@ export class FormationModifications extends AggregatedRoot<IFormationModificatio
         );
     }
 
-    public getVehicleIds(): string[] {
-        return this._props.vehicleIds;
+    public getVehicleIds(): readonly string[] {
+        return [...this._props.vehicleIds];
     }
 
-    public getRecords(): VehicleModificationProps[] {
-        return this._props.records;
+    public getRecords(): readonly VehicleModificationProps[] {
+        return [...this._props.records];
     }
 
-    public getRecordsOf(vehicleId: string): VehicleModificationProps[] {
+    public getRecordsOf(
+        vehicleId: string,
+    ): readonly VehicleModificationProps[] {
         return this._props.records.filter((r) => r.vehicleId === vehicleId);
     }
 }
