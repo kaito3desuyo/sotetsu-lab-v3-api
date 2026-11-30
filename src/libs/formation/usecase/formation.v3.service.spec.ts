@@ -18,6 +18,7 @@ const mockFormationQuery = {
     findManyByFormationNumber: vi.fn() as AnyMock,
     findManyByFormationNumberWithSelection: vi.fn() as AnyMock,
     findOneById: vi.fn() as AnyMock,
+    findOneByIdWithSelection: vi.fn() as AnyMock,
 };
 
 const mockCommand = { replace: vi.fn() as AnyMock };
@@ -185,9 +186,10 @@ describe('FormationV3Service - replaceModifications', () => {
 
     it('行の車両 id を domain に渡し command を 1 回呼び、読み直して返す', async () => {
         const reread = { formationId: FORMATION_ID };
-        mockFormationQuery.findOneById
-            .mockResolvedValueOnce(row)
-            .mockResolvedValueOnce(reread);
+        mockFormationQuery.findOneById.mockResolvedValueOnce(row);
+        mockFormationQuery.findOneByIdWithSelection.mockResolvedValueOnce(
+            reread,
+        );
         mockCommand.replace.mockResolvedValue(undefined);
 
         const result = await service.replaceModifications({
@@ -207,14 +209,21 @@ describe('FormationV3Service - replaceModifications', () => {
                 description: null,
             },
         ]);
-        expect(mockFormationQuery.findOneById).toHaveBeenNthCalledWith(1, {
+        expect(mockFormationQuery.findOneById).toHaveBeenCalledTimes(1);
+        expect(mockFormationQuery.findOneById).toHaveBeenCalledWith({
             id: FORMATION_ID,
             include: 'vehicleFormations',
         });
-        expect(mockFormationQuery.findOneById).toHaveBeenNthCalledWith(2, {
-            id: FORMATION_ID,
-            include: 'vehicleFormations.vehicle.modifications',
-        });
+        const [params, selection] =
+            mockFormationQuery.findOneByIdWithSelection.mock.calls[0];
+        expect(params).toEqual({ id: FORMATION_ID });
+        expect(selection.paths).toEqual(
+            new Set([
+                'vehicleFormations',
+                'vehicleFormations.vehicle',
+                'vehicleFormations.vehicle.modifications',
+            ]),
+        );
         expect(result).toBe(reread);
     });
 

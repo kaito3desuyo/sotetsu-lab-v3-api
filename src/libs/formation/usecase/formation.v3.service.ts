@@ -1,10 +1,11 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import { parseSelection } from '../../../core/utils/selection/parse-selection.js';
 import { FormationModifications } from '../domain/formation-modifications.domain.js';
 import { FormationModificationsCommand } from '../infrastructure/commands/formation-modifications.command.js';
 import { FormationQuery } from '../infrastructure/queries/formation.query.js';
-import { ReplaceFormationModificationsDto } from './dtos/replace-formation-modifications.dto.js';
 import { FormationDetailsDto } from './dtos/formation-details.dto.js';
+import { ReplaceFormationModificationsDto } from './dtos/replace-formation-modifications.dto.js';
 import {
     FORMATIONS_AS_OF_SELECTION_TREE,
     FORMATIONS_BY_PERIOD_SELECTION_TREE,
@@ -91,7 +92,7 @@ export class FormationV3Service {
     async replaceModifications(params: {
         formationId: string;
         records: ReplaceFormationModificationsDto['records'];
-    }): Promise<FormationDetailsDto> {
+    }): Promise<Record<string, unknown>> {
         const { formationId, records } = params;
 
         const row = await this.formationQuery.findOneById({
@@ -115,10 +116,17 @@ export class FormationV3Service {
         });
         await this.formationModificationsCommand.replace(domain);
 
-        const result = await this.formationQuery.findOneById({
-            id: formationId,
-            include: 'vehicleFormations.vehicle.modifications',
-        });
+        const selection = parseSelection(
+            { include: 'vehicleFormations.vehicle.modifications' },
+            FORMATIONS_AS_OF_SELECTION_TREE,
+        );
+        if (!selection) {
+            throw new UnexpectedError('include の解釈に失敗しました');
+        }
+        const result = await this.formationQuery.findOneByIdWithSelection(
+            { id: formationId },
+            selection,
+        );
         if (!result) {
             throw new NotFoundException('編成の行が見つかりません');
         }

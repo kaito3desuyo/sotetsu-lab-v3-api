@@ -381,3 +381,74 @@ describe('FormationQuery - findOneById', () => {
         expect(currentQueryBuilder.leftJoin).not.toHaveBeenCalled();
     });
 });
+
+describe('FormationQuery - findOneByIdWithSelection', () => {
+    let query: FormationQuery;
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        currentQueryBuilder = buildChainableQueryBuilder();
+        mockCreateQueryBuilder.mockReturnValue(currentQueryBuilder);
+        query = await buildQuery();
+    });
+
+    const selection = () =>
+        parseSelection(
+            { include: 'vehicleFormations.vehicle.modifications' },
+            FORMATIONS_AS_OF_SELECTION_TREE,
+        )!;
+
+    it('無ければ null', async () => {
+        mockGetOne.mockResolvedValue(null);
+        expect(
+            await query.findOneByIdWithSelection({ id: 'f1' }, selection()),
+        ).toBeNull();
+    });
+
+    it('null の項目を省き、GET の include と同じ形にする', async () => {
+        mockGetOne.mockResolvedValue({
+            id: 'f1',
+            formationNumber: '10701',
+            startDate: null,
+            endDate: undefined,
+            vehicleFormations: [
+                {
+                    id: 'vf1',
+                    carNumber: 1,
+                    vehicle: {
+                        id: 'v1',
+                        scrappedDate: null,
+                        modifications: [
+                            {
+                                id: 'm1',
+                                kind: 'livery',
+                                value: 'YNB',
+                                modifiedOn: null,
+                                description: null,
+                            },
+                        ],
+                    },
+                },
+            ],
+        });
+        const result = (await query.findOneByIdWithSelection(
+            { id: 'f1' },
+            selection(),
+        )) as Record<string, any>;
+
+        expect(result.id).toBe('f1');
+        expect('startDate' in result).toBe(false);
+        expect('endDate' in result).toBe(false);
+        const vehicle = result.vehicleFormations[0].vehicle;
+        expect('scrappedDate' in vehicle).toBe(false);
+        const modification = vehicle.modifications[0];
+        expect(modification.kind).toBe('livery');
+        expect('modifiedOn' in modification).toBe(false);
+        expect('description' in modification).toBe(false);
+        expect(currentQueryBuilder.addOrderBy).toHaveBeenCalledWith(
+            'modifications.modified_on',
+            'ASC',
+            'NULLS FIRST',
+        );
+    });
+});

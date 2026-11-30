@@ -189,6 +189,29 @@ export class FormationQuery {
         return FormationDtoBuilder.buildFromModel(model);
     }
 
+    /**
+     * `findOneById` と同じ行を、`findManyByFormationNumberWithSelection` と同じ形（null の項目は省く）で返す。
+     * 無ければ null。改造の記録は `modified_on` の古い順（NULL が先）。
+     */
+    async findOneByIdWithSelection(
+        params: { id: string },
+        selection: Selection,
+    ): Promise<Record<string, unknown> | null> {
+        const tree = FORMATIONS_AS_OF_SELECTION_TREE;
+
+        const qb = this.formationRepository
+            .createQueryBuilder('formation')
+            .select(selectColumns('formation', tree, selection))
+            .where('formation.id = :id', { id: params.id });
+        this.#joinVehicleFormations(qb, selection);
+
+        const model = await qb.getOne();
+        if (!model) {
+            return null;
+        }
+        return serializeSelection(model, tree, selection);
+    }
+
     async findOneByAgencyIdAndFormationNumberAndDate(params: {
         agencyId: string;
         formationNumber: string;

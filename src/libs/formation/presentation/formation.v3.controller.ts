@@ -13,8 +13,8 @@ import { CacheControl } from '../../../core/modules/cache-control/cache-control.
 import { RBAC } from '../../../core/modules/rbac/rbac.decorator.js';
 import { RBACGuard } from '../../../core/modules/rbac/rbac.guard.js';
 import { Role } from '../../../core/modules/rbac/role.enum.js';
-import { ReplaceFormationModificationsDto } from '../usecase/dtos/replace-formation-modifications.dto.js';
 import { FormationDetailsDto } from '../usecase/dtos/formation-details.dto.js';
+import { ReplaceFormationModificationsDto } from '../usecase/dtos/replace-formation-modifications.dto.js';
 import { FormationV3Service } from '../usecase/formation.v3.service.js';
 import { DateParam } from '../usecase/params/date.param.js';
 import { FormationFindManyBySpecificPeriodParam } from '../usecase/params/formation-find-many-by-specific-period.param.js';
@@ -89,7 +89,7 @@ export class FormationV3Controller {
     async replaceModifications(
         @Param() param: FormationIdParam,
         @Body() body: ReplaceFormationModificationsDto,
-    ): Promise<FormationDetailsDto> {
+    ): Promise<Record<string, unknown>> {
         return this.formationV3Service.replaceModifications({
             formationId: param.formationId,
             records: body.records,

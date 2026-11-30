@@ -187,6 +187,26 @@ describe('FormationQuery - 発行する SQL', () => {
         `);
     });
 
+    it('findOneByIdWithSelection（改造の記録つき）', async () => {
+        await query.findOneByIdWithSelection(
+            { id: '11111111-1111-4111-8111-111111111111' },
+            parseSelection(
+                { include: 'vehicleFormations.vehicle.modifications' },
+                FORMATIONS_AS_OF_SELECTION_TREE,
+            )!,
+        );
+        expect(captured).toMatchInlineSnapshot(`
+          [
+            {
+              "parameters": {
+                "id": "11111111-1111-4111-8111-111111111111",
+              },
+              "sql": "SELECT "formation"."id" AS "formation_id", "formation"."agencyId" AS "formation_agencyId", "formation"."vehicleType" AS "formation_vehicleType", "formation"."formationNumber" AS "formation_formationNumber", "formation"."formationDescription" AS "formation_formationDescription", "formation"."startDate" AS "formation_startDate", "formation"."endDate" AS "formation_endDate", "formation"."createdAt" AS "formation_createdAt", "formation"."updatedAt" AS "formation_updatedAt", "vehicleFormations"."id" AS "vehicleFormations_id", "vehicleFormations"."formationId" AS "vehicleFormations_formationId", "vehicleFormations"."vehicleId" AS "vehicleFormations_vehicleId", "vehicleFormations"."carNumber" AS "vehicleFormations_carNumber", "vehicleFormations"."createdAt" AS "vehicleFormations_createdAt", "vehicleFormations"."updatedAt" AS "vehicleFormations_updatedAt", "vehicle"."id" AS "vehicle_id", "vehicle"."vehicleNumber" AS "vehicle_vehicleNumber", "vehicle"."belongs" AS "vehicle_belongs", "vehicle"."productionDate" AS "vehicle_productionDate", "vehicle"."scrappedDate" AS "vehicle_scrappedDate", "vehicle"."createdAt" AS "vehicle_createdAt", "vehicle"."updatedAt" AS "vehicle_updatedAt", "modifications"."id" AS "modifications_id", "modifications"."vehicleId" AS "modifications_vehicleId", "modifications"."modifiedOn" AS "modifications_modifiedOn", "modifications"."kind" AS "modifications_kind", "modifications"."value" AS "modifications_value", "modifications"."description" AS "modifications_description", "modifications"."createdAt" AS "modifications_createdAt", "modifications"."updatedAt" AS "modifications_updatedAt" FROM "formations" "formation" LEFT JOIN "vehicle_formations" "vehicleFormations" ON "vehicleFormations"."formation_id"="formation"."id" LEFT JOIN "vehicles" "vehicle" ON "vehicle"."id"="vehicleFormations"."vehicle_id" LEFT JOIN "vehicle_modifications" "modifications" ON "modifications"."vehicle_id"="vehicle"."id" WHERE "formation"."id" = :id ORDER BY modifications.modified_on ASC NULLS FIRST",
+            },
+          ]
+        `);
+    });
+
     it('findOneById（号車だけ）', async () => {
         await query.findOneById({
             id: '11111111-1111-4111-8111-111111111111',

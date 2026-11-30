@@ -1,11 +1,23 @@
+import { UseCaseError } from '../../../../core/classes/custom-error.js';
 import { FormationModifications } from '../../domain/formation-modifications.domain.js';
 import { VehicleModel } from '../../../vehicle/infrastructure/models/vehicle.model.js';
 import { FormationModificationsCommand } from './formation-modifications.command.js';
 
 describe('FormationModificationsCommand.replace', () => {
     const vehicleRepo = { save: vi.fn() };
+    let currentVehicleIds: string[] = ['v1', 'v2'];
+    const vehicleFormationQb = {
+        select: vi.fn().mockReturnThis(),
+        where: vi.fn().mockReturnThis(),
+        getRawMany: vi.fn(),
+    };
+    const vehicleFormationRepo = {
+        createQueryBuilder: vi.fn().mockReturnValue(vehicleFormationQb),
+    };
     const manager = {
-        getRepository: vi.fn().mockReturnValue(vehicleRepo),
+        getRepository: vi.fn((model: unknown) =>
+            model === VehicleModel ? vehicleRepo : vehicleFormationRepo,
+        ),
     };
     const repository = {
         manager: {
@@ -13,6 +25,26 @@ describe('FormationModificationsCommand.replace', () => {
         },
     };
     const command = new FormationModificationsCommand(repository as never);
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        currentVehicleIds = ['v1', 'v2'];
+        vehicleFormationQb.getRawMany.mockImplementation(async () =>
+            currentVehicleIds.map((vehicleId) => ({ vehicleId })),
+        );
+    });
+
+    it('保存の前に号車が組み換わっていたら UseCaseError で save しない', async () => {
+        currentVehicleIds = ['v1', 'v3'];
+        const domain = FormationModifications.create({
+            formationId: 'f',
+            vehicleIds: ['v1', 'v2'],
+            records: [],
+        });
+
+        await expect(command.replace(domain)).rejects.toThrow(UseCaseError);
+        expect(vehicleRepo.save).not.toHaveBeenCalled();
+    });
 
     it('トランザクション内で全車両ぶんを 1 回の save で渡す（記録の無い車両は空配列）', async () => {
         const domain = FormationModifications.create({
