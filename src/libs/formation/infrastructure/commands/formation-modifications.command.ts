@@ -37,6 +37,17 @@ export class FormationModificationsCommand {
         });
         const formationId = domain.id.toString();
         await this.vehicleRepository.manager.transaction(async (manager) => {
+            // 同じ車両を触る保存が重なっても順に処理されるよう、車両の行を先にロックする
+            const vehicleIds = [...domain.getVehicleIds()];
+            if (vehicleIds.length > 0) {
+                await manager
+                    .getRepository(VehicleModel)
+                    .createQueryBuilder('vehicle')
+                    .select('vehicle.id', 'id')
+                    .where('vehicle.id IN (:...vehicleIds)', { vehicleIds })
+                    .setLock('pessimistic_write')
+                    .getRawMany();
+            }
             // 読んだあとに号車が組み換わっていたら、行に無い車両の記録を書かないよう止める
             const rows = await manager
                 .getRepository(VehicleFormationModel)

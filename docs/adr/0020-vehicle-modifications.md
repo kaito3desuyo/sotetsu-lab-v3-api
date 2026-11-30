@@ -70,6 +70,8 @@
 - **エンドポイント**: `PUT /v3/formations/:formationId/modifications`。本文は `{ records: [{ vehicleId, modifiedOn, kind, value, description }] }`（500 件まで）。MANAGER だけが呼べる。成功すると 200 で、`GET /v3/formations/number/:formationNumber?include=vehicleFormations.vehicle.modifications` と同じ形（値が null の項目は省く）の編成の行を返す。
 - **置き換える範囲**: その行（`formations` の 1 行）の号車の車両すべての記録を、渡した内容で全部置き換える。期間では絞らない。渡さなかった記録は消える。行に無い車両の記録、保存の直前に号車が組み換わっていたとき、`livery` で値の無い記録、5 つに無い `kind` は 422。行が無ければ 404。
 - **`id` が変わる**: 外れた記録は削除し、渡した記録は新しい行として入れる。`VehicleModel.modifications` に `cascade: true` を、`VehicleModificationModel.vehicle` に `orphanedRowAction: 'delete'` を付けたので、外れた記録は TypeORM が消す（ADR-0018 と同じ仕組み）。記録の `id` は保存のたびに変わるので、client は `id` を覚えておかない。
+- **空文字は null にする**: `value`・`description` は前後の空白を除き、空なら null として保存する（`kind` を問わない）。`livery` は null になった時点で 422。
+- **同時の保存は車両の行のロックで順に処理する**: 保存のトランザクションの先頭で、その行の車両の `vehicles` を `SELECT ... FOR UPDATE` でロックする。同じ車両を触る保存が重なっても、あとの保存は先の保存が終わるまで待つ。行に同じ車両が重なって載っていても、車両の id は 1 つにまとめて保存する。
 - **キャッシュは捨てない**: 改造の記録は共有キャッシュにも CDN のタグにも載せていない（編成の取得は `include` つきでも MASTER のキャッシュ。ADR-0021 の対象外）ので、`sharedCache.invalidate`・`cdnInvalidation.invalidate`・socket への合図は呼ばない。
 
 ### 確かめた結果（2026-11-30）

@@ -137,4 +137,46 @@ describe('FormationModifications.create', () => {
         expect(d.getVehicleIds()).toHaveLength(2);
         expect(d.getRecords()).toHaveLength(0);
     });
+    it('livery 以外の value が空文字・description が空白だけなら null で持つ', () => {
+        const d = FormationModifications.create({
+            ...base,
+            records: [
+                {
+                    vehicleId: 'v-1',
+                    modifiedOn: null,
+                    kind: 'renewal',
+                    value: '',
+                    description: '  ',
+                },
+            ],
+        });
+        expect(d.getRecords()[0]).toMatchObject({
+            value: null,
+            description: null,
+        });
+    });
+    it('livery の value が空文字なら UseCaseError', () => {
+        expect(() =>
+            FormationModifications.create({
+                ...base,
+                records: [
+                    {
+                        vehicleId: 'v-1',
+                        modifiedOn: null,
+                        kind: 'livery',
+                        value: '',
+                        description: null,
+                    },
+                ],
+            }),
+        ).toThrow(UseCaseError);
+    });
+    it('重なった車両の id は順を保って 1 つにまとめる', () => {
+        const d = FormationModifications.create({
+            formationId: 'f-1',
+            vehicleIds: ['v-2', 'v-1', 'v-2'],
+            records: [],
+        });
+        expect(d.getVehicleIds()).toEqual(['v-2', 'v-1']);
+    });
 });

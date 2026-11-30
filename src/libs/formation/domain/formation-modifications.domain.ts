@@ -38,9 +38,18 @@ export class FormationModifications extends AggregatedRoot<IFormationModificatio
         vehicleIds: string[];
         records: VehicleModificationProps[];
     }): FormationModifications {
-        const vehicleIds = new Set(props.vehicleIds);
+        const uniqueVehicleIds = [...new Set(props.vehicleIds)];
+        const vehicleIds = new Set(uniqueVehicleIds);
+        const normalize = (text: string | null): string | null => {
+            return text === null || text.trim() === '' ? null : text;
+        };
+        const records = props.records.map((record) => ({
+            ...record,
+            value: normalize(record.value),
+            description: normalize(record.description),
+        }));
 
-        for (const record of props.records) {
+        for (const record of records) {
             if (
                 !(MODIFICATION_KINDS as readonly string[]).includes(record.kind)
             ) {
@@ -59,10 +68,7 @@ export class FormationModifications extends AggregatedRoot<IFormationModificatio
                     },
                 );
             }
-            if (
-                record.kind === 'livery' &&
-                (record.value === null || record.value.trim() === '')
-            ) {
+            if (record.kind === 'livery' && record.value === null) {
                 throw new UseCaseError('塗装の改造には塗装の値が必要です', {
                     formationId: props.formationId,
                     vehicleId: record.vehicleId,
@@ -71,7 +77,7 @@ export class FormationModifications extends AggregatedRoot<IFormationModificatio
         }
 
         return new FormationModifications(
-            { vehicleIds: props.vehicleIds, records: props.records },
+            { vehicleIds: uniqueVehicleIds, records },
             new UniqueEntityId(props.formationId),
         );
     }

@@ -4,7 +4,16 @@ import { VehicleModel } from '../../../vehicle/infrastructure/models/vehicle.mod
 import { FormationModificationsCommand } from './formation-modifications.command.js';
 
 describe('FormationModificationsCommand.replace', () => {
-    const vehicleRepo = { save: vi.fn() };
+    const vehicleLockQb = {
+        select: vi.fn().mockReturnThis(),
+        where: vi.fn().mockReturnThis(),
+        setLock: vi.fn().mockReturnThis(),
+        getRawMany: vi.fn().mockResolvedValue([]),
+    };
+    const vehicleRepo = {
+        save: vi.fn(),
+        createQueryBuilder: vi.fn().mockReturnValue(vehicleLockQb),
+    };
     let currentVehicleIds: string[] = ['v1', 'v2'];
     const vehicleFormationQb = {
         select: vi.fn().mockReturnThis(),
@@ -44,6 +53,44 @@ describe('FormationModificationsCommand.replace', () => {
 
         await expect(command.replace(domain)).rejects.toThrow(UseCaseError);
         expect(vehicleRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('保存の前に車両の行を pessimistic_write でロックする', async () => {
+        const order: string[] = [];
+        vehicleLockQb.setLock.mockImplementation(() => {
+            order.push('lock');
+            return vehicleLockQb;
+        });
+        vehicleRepo.save.mockImplementation(async () => {
+            order.push('save');
+        });
+        const domain = FormationModifications.create({
+            formationId: 'f',
+            vehicleIds: ['v1', 'v2'],
+            records: [],
+        });
+
+        await command.replace(domain);
+
+        expect(vehicleLockQb.setLock).toHaveBeenCalledWith('pessimistic_write');
+        expect(vehicleLockQb.where).toHaveBeenCalledWith(
+            'vehicle.id IN (:...vehicleIds)',
+            { vehicleIds: ['v1', 'v2'] },
+        );
+        expect(order).toEqual(['lock', 'save']);
+    });
+
+    it('行に同じ車両が重なっていても VehicleModel は 1 つだけ保存する', async () => {
+        const domain = FormationModifications.create({
+            formationId: 'f',
+            vehicleIds: ['v1', 'v2', 'v1'],
+            records: [],
+        });
+
+        await command.replace(domain);
+
+        const saved = vehicleRepo.save.mock.calls[0][0];
+        expect(saved.map((v: VehicleModel) => v.id)).toEqual(['v1', 'v2']);
     });
 
     it('トランザクション内で全車両ぶんを 1 回の save で渡す（記録の無い車両は空配列）', async () => {
