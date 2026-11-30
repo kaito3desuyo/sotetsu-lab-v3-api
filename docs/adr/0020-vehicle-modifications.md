@@ -35,7 +35,7 @@
    - B（どの種類も開始日と終了日の期間で持つ）: リニューアルのように終わりの無い改造に合わず、塗り替えのたびに前の行を閉じる手間がある。
    - C（塗装の表と改造の表に分ける）: 表と api が 2 つずつになり、前面の形が変わるリニューアルをどちらに入れるか迷う。
 
-3. **集約ルートは編成にする。** 記録は車両に付けるが、読むのも保存するのも編成を通す（編成 → 号車 → 車両 → 改造の記録）。改造の記録を単独で保存・取得するリポジトリや api は作らない。`VehicleModel` に `modifications` の `OneToMany` を足すが、cascade は付けない。保存の口は、書き込みの api を作る段で、編成の集約をまとめて 1 回で書く形にする。
+3. **集約ルートは編成にする。** 記録は車両に付けるが、読むのも保存するのも編成を通す（編成 → 号車 → 車両 → 改造の記録）。改造の記録を単独で保存・取得するリポジトリや api は作らない。`VehicleModel` に `modifications` の `OneToMany` を足すが、段 1 では cascade を付けなかった。段 2 で書き込みの api を作ったときに付けた（下の「追記」）。保存は、編成の集約をまとめて 1 回で書く形にした。
 
 4. **取得は編成の `include` で返す。** `GET /v3/formations/from/:startDate/to/:endDate`（と `as/of/:date`）の `include` に `vehicleFormations.vehicle.modifications` を足した。
    - `include` に挙げたときだけ `vehicle_modifications` を結合する。挙げなければ SQL は変わらない（全部入りの応答にも出さない）。
@@ -65,12 +65,26 @@
 
 ## 追記（2026-11-30）: 書き込み
 
-段 2 で、編成の行の改造の記録を置き換える口を足した。
+段 2 で、編成の行の改造の記録を置き換えるエンドポイントを足した。
 
-- **口**: `PUT /v3/formations/:formationId/modifications`。本文は `{ records: [{ vehicleId, modifiedOn, kind, value, description }] }`（500 件まで）。MANAGER だけが呼べる。成功すると 200 で、`GET /v3/formations/number/:formationNumber?include=vehicleFormations.vehicle.modifications` と同じ形（値が null の項目は省く）の編成の行を返す。
+- **エンドポイント**: `PUT /v3/formations/:formationId/modifications`。本文は `{ records: [{ vehicleId, modifiedOn, kind, value, description }] }`（500 件まで）。MANAGER だけが呼べる。成功すると 200 で、`GET /v3/formations/number/:formationNumber?include=vehicleFormations.vehicle.modifications` と同じ形（値が null の項目は省く）の編成の行を返す。
 - **置き換える範囲**: その行（`formations` の 1 行）の号車の車両すべての記録を、渡した内容で全部置き換える。期間では絞らない。渡さなかった記録は消える。行に無い車両の記録、保存の直前に号車が組み換わっていたとき、`livery` で値の無い記録、5 つに無い `kind` は 422。行が無ければ 404。
-- **`id` が変わる**: 外れた記録は削除し、渡した記録は新しい行として入れる（ADR-0018 の `orphanedRowAction`）。記録の `id` は保存のたびに変わるので、client は `id` を覚えておかない。
+- **`id` が変わる**: 外れた記録は削除し、渡した記録は新しい行として入れる。`VehicleModel.modifications` に `cascade: true` を、`VehicleModificationModel.vehicle` に `orphanedRowAction: 'delete'` を付けたので、外れた記録は TypeORM が消す（ADR-0018 と同じ仕組み）。記録の `id` は保存のたびに変わるので、client は `id` を覚えておかない。
 - **キャッシュは捨てない**: 改造の記録は共有キャッシュにも CDN のタグにも載せていない（編成の取得は `include` つきでも MASTER のキャッシュ。ADR-0021 の対象外）ので、`sharedCache.invalidate`・`cdnInvalidation.invalidate`・socket への合図は呼ばない。
 
-（手元の DB と api での確かめの結果は、確かめた後に書き足す）
+### 確かめた結果（2026-11-30）
+
+手元の DB（本番の写し）で、このブランチの api を立て、10701 の今の行（10 両・記録 21 行）に `PUT` を送った。最後に元の 21 行を送り直して戻した。
+
+| 送ったもの | 結果 |
+|---|---|
+| トークン無し | 401 |
+| editor | 403 |
+| `kind: 'paint'` | 422 |
+| 行に無い車両の id | 422 |
+| 無い編成の id | 404 |
+| MANAGER で 11 行（全車の `livery`・1 両の `platform-door`） | 200。行の車両の記録は 11 行になった。返した値は、同じ行の `GET /number/10701?include=…` と一致し、null の項目は無かった |
+| 続けて 1 行 | 200。行の車両の記録は 1 行になった（外れた 10 行は消えた） |
+
+行の外の車両の記録（117 行）は、どの段階でも変わらなかった。
 
