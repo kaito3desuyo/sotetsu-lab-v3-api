@@ -43,7 +43,7 @@
    - `fields[vehicleModification]` で列を選べる。
    - 期間の取得の木には、これまで `agency` しか無かった。号車・車両・改造の記録の道筋は、`as/of` の木と同じ定義を共有する。
 
-5. **段 1 では書き込みの api を作らない。** 値はユーザーが SQL で入れる。書き込みの api は次の段の管理画面で、上の保存単位に従って作る。
+5. **段 1 では書き込みの api を作らない。** 値はユーザーが SQL で入れる（書き込みは段 2 で足した。下の「追記」）。書き込みの api は次の段の管理画面で、上の保存単位に従って作る。
 
 6. **migration は generate で作る**（`1795472690220-VehicleModifications`）。制約名は既定。本番への適用はユーザーが行う。
 
@@ -62,3 +62,15 @@
 
 - **`formations` に塗装の列を足す**: 組み換えで車両と記録が離れる。見た目の変わらない改造を持てない。
 - **車両に `livery` の列を足す**: 塗り替えの経歴が残らず、過去の日の絵が描けない。
+
+## 追記（2026-11-30）: 書き込み
+
+段 2 で、編成の行の改造の記録を置き換える口を足した。
+
+- **口**: `PUT /v3/formations/:formationId/modifications`。本文は `{ records: [{ vehicleId, modifiedOn, kind, value, description }] }`（500 件まで）。MANAGER だけが呼べる。成功すると 200 で、`include=vehicleFormations.vehicle.modifications` と同じ形の編成の行を返す。
+- **置き換える範囲**: その行（`formations` の 1 行）の号車の車両すべての記録を、渡した内容で全部置き換える。期間では絞らない。渡さなかった記録は消える。行に無い車両の記録、`livery` で値の無い記録、5 つに無い `kind` は 422。行が無ければ 404。
+- **`id` が変わる**: 外れた記録は削除し、渡した記録は新しい行として入れる（ADR-0018 の `orphanedRowAction`）。記録の `id` は保存のたびに変わるので、client は `id` を覚えておかない。
+- **キャッシュは捨てない**: 改造の記録は共有キャッシュにも CDN のタグにも載せていない（編成の取得は `include` つきでも MASTER のキャッシュ。ADR-0021 の対象外）ので、`sharedCache.invalidate`・`cdnInvalidation.invalidate`・socket への合図は呼ばない。
+
+（手元の DB と api での確かめの結果は、確かめた後に書き足す）
+
