@@ -2,7 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import dayjs from 'dayjs';
 import { Repository, SelectQueryBuilder } from 'typeorm';
-import type { Selection } from '../../../../core/utils/selection/parse-selection.js';
+import {
+    parseSelection,
+    type Selection,
+} from '../../../../core/utils/selection/parse-selection.js';
 import { selectColumns } from '../../../../core/utils/selection/select-columns.js';
 import { serializeSelection } from '../../../../core/utils/selection/serialize-selection.js';
 import { FormationDetailsDto } from '../../usecase/dtos/formation-details.dto.js';
@@ -154,6 +157,59 @@ export class FormationQuery {
         return models.map((model) =>
             serializeSelection(model, tree, selection),
         );
+    }
+
+    /**
+     * id で編成の 1 行を返す。無ければ null。
+     * `include` で選んだ関連（号車・車両・改造の記録）だけを結合し、応答は全部入りの形（FormationDetailsDto）。
+     * 改造の記録は `modified_on` の古い順（NULL が先）。
+     */
+    async findOneById(params: {
+        id: string;
+        include?: unknown;
+    }): Promise<FormationDetailsDto | null> {
+        const tree = FORMATIONS_AS_OF_SELECTION_TREE;
+        const selection = parseSelection({ include: params.include }, tree);
+
+        const qb = this.formationRepository.createQueryBuilder('formation');
+        if (selection) {
+            qb.select(selectColumns('formation', tree, selection));
+        } else {
+            qb.select('formation');
+        }
+        qb.where('formation.id = :id', { id: params.id });
+        if (selection) {
+            this.#joinVehicleFormations(qb, selection);
+        }
+
+        const model = await qb.getOne();
+        if (!model) {
+            return null;
+        }
+        return FormationDtoBuilder.buildFromModel(model);
+    }
+
+    /**
+     * `findOneById` と同じ行を、`findManyByFormationNumberWithSelection` と同じ形（null の項目は省く）で返す。
+     * 無ければ null。改造の記録は `modified_on` の古い順（NULL が先）。
+     */
+    async findOneByIdWithSelection(
+        params: { id: string },
+        selection: Selection,
+    ): Promise<Record<string, unknown> | null> {
+        const tree = FORMATIONS_AS_OF_SELECTION_TREE;
+
+        const qb = this.formationRepository
+            .createQueryBuilder('formation')
+            .select(selectColumns('formation', tree, selection))
+            .where('formation.id = :id', { id: params.id });
+        this.#joinVehicleFormations(qb, selection);
+
+        const model = await qb.getOne();
+        if (!model) {
+            return null;
+        }
+        return serializeSelection(model, tree, selection);
     }
 
     async findOneByAgencyIdAndFormationNumberAndDate(params: {

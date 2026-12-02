@@ -49,6 +49,9 @@ export class VehicleModel {
     @OneToMany(
         () => VehicleModificationModel,
         (modification) => modification.vehicle,
+        {
+            cascade: true,
+        },
     )
     modifications?: Relation<VehicleModificationModel[]>;
 }
