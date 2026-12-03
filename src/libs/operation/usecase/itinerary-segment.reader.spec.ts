@@ -3,7 +3,7 @@ import { ItinerarySegmentQuery } from '../infrastructure/queries/itinerary-segme
 import { ItinerarySegmentReader } from './itinerary-segment.reader.js';
 
 describe('ItinerarySegmentReader', () => {
-    it('namespace itinerary-segments・key [calendarId]・タグ calendar:<calendarId> で getOrLoad し、load は ItinerarySegmentQuery を呼ぶ', async () => {
+    it('namespace itinerary-segments-v2・key [calendarId]・タグ calendar:<calendarId> で getOrLoad し、load は ItinerarySegmentQuery を呼ぶ', async () => {
         const segments = [{ id: 's1' }];
         const query = {
             findManyByCalendarId: vi.fn().mockResolvedValue(segments),
@@ -23,7 +23,7 @@ describe('ItinerarySegmentReader', () => {
         expect(result).toBe(segments);
         expect(getOrLoad).toHaveBeenCalledWith(
             expect.objectContaining({
-                namespace: 'itinerary-segments',
+                namespace: 'itinerary-segments-v2',
                 key: ['ABC'],
                 tags: ['calendar:abc'],
             }),
