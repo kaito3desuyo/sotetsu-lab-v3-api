@@ -820,17 +820,20 @@ describe('VehicleItineraryReadModel.hasSegmentOfOperationStartedBetween', () => 
             m.hasSegmentOfOperationStartedBetween('59', t('11:31'), t('16:14')),
         ).toBe(false);
     });
-    it('境界: afterSeconds ちょうどに始まる区間は数えない', () => {
+    it('境界: afterSeconds ちょうど・untilSeconds ちょうどに始まる区間も数える', () => {
         expect(
             m.hasSegmentOfOperationStartedBetween('59', t('16:15'), t('16:22')),
+        ).toBe(true);
+        expect(
+            m.hasSegmentOfOperationStartedBetween('59', t('16:16'), t('16:22')),
         ).toBe(false);
         expect(
-            m.hasSegmentOfOperationStartedBetween('59', t('16:15'), t('16:23')),
+            m.hasSegmentOfOperationStartedBetween('59', t('16:16'), t('16:23')),
         ).toBe(true);
     });
     it('後ろに区間が無い・運番が無いときは false', () => {
         expect(
-            m.hasSegmentOfOperationStartedBetween('59', t('19:00'), t('23:30')),
+            m.hasSegmentOfOperationStartedBetween('59', t('19:01'), t('23:30')),
         ).toBe(false);
         expect(
             m.hasSegmentOfOperationStartedBetween('99', t('00:00'), t('23:30')),

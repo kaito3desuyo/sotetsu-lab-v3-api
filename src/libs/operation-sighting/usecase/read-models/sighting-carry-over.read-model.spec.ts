@@ -1629,6 +1629,39 @@ describe('SightingCarryOver（途中入出庫）', () => {
             }),
         ).toBeNull();
     });
+    it('入庫の到着と出庫の発車が同じ時刻なら、その時刻から両方のカードが切り替わる', () => {
+        const same = VehicleItineraryReadModel.create([
+            seg({
+                id: 'p',
+                operationNumber: '59',
+                startSeconds: t('09:00'),
+                endSeconds: t('12:00'),
+                depotIn: true,
+            }),
+            seg({
+                id: 'q',
+                operationNumber: '59',
+                startSeconds: t('12:00'),
+                endSeconds: t('13:00'),
+                depotOut: true,
+            }),
+        ]);
+        const sightings = [sighting('s1', '59', '20104', '09:30')];
+        expect(
+            SightingCarryOver.create(same).resolveForOperation({
+                sightings,
+                operationNumber: '59',
+                searchTime: at('12:00'),
+            }),
+        ).toBe('unsighted');
+        expect(
+            SightingCarryOver.create(same).resolveForFormation({
+                sightings,
+                formationNumber: '20104',
+                searchTime: at('12:00'),
+            }),
+        ).toBeNull();
+    });
     it('車庫にいる時間の目撃は、出庫の側の行程に付く', () => {
         const sightings = [sighting('s9', '59', '20102', '13:00')];
         // 出庫のあと（b）の運用カードに出る

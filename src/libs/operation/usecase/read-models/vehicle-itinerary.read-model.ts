@@ -180,7 +180,7 @@ export class VehicleItineraryReadModel {
     }
 
     /**
-     * その運番に、afterSeconds より後・untilSeconds 以前に始まる区間があるか。
+     * その運番に、afterSeconds 以後・untilSeconds 以前に始まる区間（両端を含む。入庫の到着と出庫の発車が同じ時刻でも数える）があるか。
      * 入庫のあとの続き（出庫）がもう始まったかの判定。運番ごとの配列は時刻順なので二分探索する
      */
     hasSegmentOfOperationStartedBetween(
@@ -189,7 +189,7 @@ export class VehicleItineraryReadModel {
         untilSeconds: number,
     ): boolean {
         const list = this.byOperation.get(operationNumber) ?? [];
-        const i = partitionPoint(list, (s) => s.startSeconds <= afterSeconds);
+        const i = partitionPoint(list, (s) => s.startSeconds < afterSeconds);
         return i < list.length && list[i].startSeconds <= untilSeconds;
     }
 
