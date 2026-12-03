@@ -3,6 +3,7 @@ import {
     ItineraryLink,
     ItineraryLinkRule,
     ItinerarySegment,
+    partitionPoint,
 } from '../../domain/itinerary-link-rule.domain.js';
 
 /**
@@ -82,6 +83,11 @@ export class VehicleItinerary {
     /** 区間が入っている枠 */
     runOf(segment: ItinerarySegment): ItinerarySegment[] | undefined {
         return this.runList.find((r) => r.includes(segment));
+    }
+
+    /** 時刻順の最後の区間 */
+    get lastSegment(): ItinerarySegment | undefined {
+        return this.timeOrdered[this.timeOrdered.length - 1];
     }
 
     /** その時刻に受け持っている区間 → 直前に終わった区間 → 最初の区間 */
@@ -171,6 +177,20 @@ export class VehicleItineraryReadModel {
         seconds: number,
     ): ItinerarySegment | null {
         return pickAt(this.byOperation.get(operationNumber) ?? [], seconds);
+    }
+
+    /**
+     * その運番に、afterSeconds 以後・untilSeconds 以前に始まる区間（両端を含む。入庫の到着と出庫の発車が同じ時刻でも数える）があるか。
+     * 入庫のあとの続き（出庫）がもう始まったかの判定。運番ごとの配列は時刻順なので二分探索する
+     */
+    hasSegmentOfOperationStartedBetween(
+        operationNumber: string,
+        afterSeconds: number,
+        untilSeconds: number,
+    ): boolean {
+        const list = this.byOperation.get(operationNumber) ?? [];
+        const i = partitionPoint(list, (s) => s.startSeconds < afterSeconds);
+        return i < list.length && list[i].startSeconds <= untilSeconds;
     }
 
     /** 目撃（その時刻にその運番と入力された）を結び付ける区間 */

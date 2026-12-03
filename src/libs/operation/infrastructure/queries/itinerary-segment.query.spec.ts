@@ -55,8 +55,36 @@ describe('ItinerarySegmentQuery', () => {
                 startSeconds: 8 * 3600,
                 endSeconds: 86400 + 600,
                 nextTripOperationListId: null,
+                depotIn: false,
+                depotOut: false,
             },
         ]);
+    });
+
+    it('入庫・出庫の印を読んで区間に持たせる', async () => {
+        getRawMany.mockResolvedValue([
+            {
+                id: 'a',
+                tripId: 't',
+                tripBlockId: 'b',
+                operationId: 'o',
+                operationNumber: '59',
+                startStationId: 's1',
+                endStationId: 's2',
+                departureDays: 1,
+                departureTime: '09:00:00',
+                arrivalDays: 1,
+                arrivalTime: '11:31:00',
+                nextTripOperationListId: null,
+                depotIn: true,
+                depotOut: false,
+            },
+        ]);
+        const [segment] = await query.findManyByCalendarId({ calendarId: 'c' });
+        expect(segment.depotIn).toBe(true);
+        expect(segment.depotOut).toBe(false);
+        expect(qb.addSelect).toHaveBeenCalledWith('trip.depotIn', 'depotIn');
+        expect(qb.addSelect).toHaveBeenCalledWith('trip.depotOut', 'depotOut');
     });
 
     it('4 本の innerJoin と、カレンダーでの絞り込みを張る', async () => {
