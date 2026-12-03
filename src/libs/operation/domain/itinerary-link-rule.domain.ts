@@ -6,6 +6,7 @@
  *           その駅・その時刻で、終わる区間も始まる区間も 1 つずつのときだけ当てる（併結・分割では当てない）。
  * 決まり 2: 「次の区間」（next_trip_operation_list_id）が入っていれば、そこへ移る。
  * 決まり 3: どちらでもなければ、同じ運番の次の区間へ移る。行き先がすでに別の区間から来ているならつながない。
+ *           入庫の区間のすぐ次が出庫の区間ならつながない（途中入出庫。車庫にいる間は車両が行程から外れる）。
  */
 
 export interface ItinerarySegment {
@@ -21,6 +22,10 @@ export interface ItinerarySegment {
     /** 鉄道日の 0 時からの秒。到着時刻 */
     endSeconds: number;
     nextTripOperationListId: string | null;
+    /** その列車が入庫（trips.depot_in）か */
+    depotIn?: boolean;
+    /** その列車が出庫（trips.depot_out）か */
+    depotOut?: boolean;
 }
 
 export type ItineraryRule = 1 | 2 | 3;
@@ -55,6 +60,14 @@ function partitionPoint<T>(arr: T[], pred: (x: T) => boolean): number {
         else hi = mid;
     }
     return lo;
+}
+
+/** 入庫の区間のすぐ次が出庫の区間か（途中入出庫。決まり 3 はここでつながない） */
+export function isMidDepotBoundary(
+    prev: ItinerarySegment,
+    next: ItinerarySegment,
+): boolean {
+    return !!prev.depotIn && !!next.depotOut;
 }
 
 export class ItineraryLinkRule {
@@ -170,6 +183,7 @@ export class ItineraryLinkRule {
         }
         for (const list of byOperation.values()) {
             for (let i = 0; i < list.length - 1; i++) {
+                if (isMidDepotBoundary(list[i], list[i + 1])) continue;
                 if (!next.has(list[i].id)) link(list[i], list[i + 1], 3);
             }
         }

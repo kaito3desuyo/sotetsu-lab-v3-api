@@ -30,6 +30,8 @@ export class ItinerarySegmentQuery {
             .addSelect('endTime.arrivalDays', 'arrivalDays')
             .addSelect('endTime.arrivalTime', 'arrivalTime')
             .addSelect('tol.nextTripOperationListId', 'nextTripOperationListId')
+            .addSelect('trip.depotIn', 'depotIn')
+            .addSelect('trip.depotOut', 'depotOut')
             .innerJoin('tol.trip', 'trip')
             .innerJoin('tol.operation', 'operation')
             .innerJoin('tol.startTime', 'startTime')
@@ -61,6 +63,8 @@ export class ItinerarySegmentQuery {
                     startSeconds,
                     endSeconds,
                     nextTripOperationListId: r.nextTripOperationListId ?? null,
+                    depotIn: !!r.depotIn,
+                    depotOut: !!r.depotOut,
                 },
             ];
         });

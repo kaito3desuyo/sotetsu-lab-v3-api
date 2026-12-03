@@ -758,3 +758,76 @@ describe('ItineraryLinkRule.resolve', () => {
         });
     });
 });
+
+describe('決まり 3 と途中入出庫', () => {
+    it('入庫の区間のすぐ次が同じ運番の出庫の区間なら、つながない', () => {
+        const links = ItineraryLinkRule.resolve([
+            seg('a', '59', {
+                startSeconds: t('09:00'),
+                endSeconds: t('11:31'),
+                depotIn: true,
+            }),
+            seg('b', '59', {
+                startSeconds: t('16:15'),
+                endSeconds: t('16:18'),
+                depotOut: true,
+            }),
+            seg('c', '59', {
+                startSeconds: t('16:23'),
+                endSeconds: t('17:03'),
+            }),
+        ]);
+        expect(edges(links)).toEqual({ b: 'c/3' });
+    });
+    it('入庫の次が出庫でなければ、今までどおりつなぐ', () => {
+        const links = ItineraryLinkRule.resolve([
+            seg('a', '59', {
+                startSeconds: t('09:00'),
+                endSeconds: t('11:31'),
+                depotIn: true,
+            }),
+            seg('b', '59', {
+                startSeconds: t('16:15'),
+                endSeconds: t('16:18'),
+            }),
+        ]);
+        expect(edges(links)).toEqual({ a: 'b/3' });
+    });
+    it('入庫と出庫の両方の印がある区間は、前とも後ともつながない', () => {
+        const links = ItineraryLinkRule.resolve([
+            seg('a', '59', {
+                startSeconds: t('09:00'),
+                endSeconds: t('10:00'),
+                depotIn: true,
+            }),
+            seg('b', '59', {
+                startSeconds: t('12:00'),
+                endSeconds: t('12:10'),
+                depotIn: true,
+                depotOut: true,
+            }),
+            seg('c', '59', {
+                startSeconds: t('15:00'),
+                endSeconds: t('15:10'),
+                depotOut: true,
+            }),
+        ]);
+        expect(edges(links)).toEqual({});
+    });
+    it('決まり 2 のつながりは、入出庫をまたいでも残す', () => {
+        const links = ItineraryLinkRule.resolve([
+            seg('a', '59', {
+                startSeconds: t('09:00'),
+                endSeconds: t('11:31'),
+                depotIn: true,
+                nextTripOperationListId: 'b',
+            }),
+            seg('b', '59', {
+                startSeconds: t('16:15'),
+                endSeconds: t('16:18'),
+                depotOut: true,
+            }),
+        ]);
+        expect(edges(links)).toEqual({ a: 'b/2' });
+    });
+});
