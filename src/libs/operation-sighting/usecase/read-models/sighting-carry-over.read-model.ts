@@ -382,15 +382,16 @@ export class SightingCarryOver {
         const at = this.placementOf(own);
         if (!at) return undefined;
         const seconds = secondsOf(searchTime.toDate());
-        // 行程が途中の入庫で終わり、同じ運番がこのあと出庫で再開するなら、編成カードは不明（日の終わりの入庫は今のまま）
+        // 行程が途中の入庫で終わり、同じ運番の出庫がもう始まっていれば、編成カードは不明（車庫にいる間・日の終わりの入庫は今のまま）
         const last = at.itinerary.lastSegment;
         if (
             last &&
             seconds >= last.endSeconds &&
             last.depotIn &&
-            this.itineraries.hasLaterSegmentOfOperation(
+            this.itineraries.hasSegmentOfOperationStartedBetween(
                 last.operationNumber,
                 last.endSeconds,
+                seconds,
             )
         )
             return null;

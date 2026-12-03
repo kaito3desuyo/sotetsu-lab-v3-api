@@ -51,7 +51,7 @@ export const compareSegmentsByTime = (
     a.id.localeCompare(b.id);
 
 /** 述語が true の要素が前、false が後に並ぶ配列で、最初に false になる位置（二分探索） */
-function partitionPoint<T>(arr: T[], pred: (x: T) => boolean): number {
+export function partitionPoint<T>(arr: T[], pred: (x: T) => boolean): number {
     let lo = 0;
     let hi = arr.length;
     while (lo < hi) {

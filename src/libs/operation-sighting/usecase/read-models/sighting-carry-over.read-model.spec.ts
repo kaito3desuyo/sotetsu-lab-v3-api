@@ -1596,14 +1596,58 @@ describe('SightingCarryOver（途中入出庫）', () => {
         });
         expect(r && r !== 'unsighted' ? r.sighting.id : r).toBe('s2');
     });
-    it('入庫したあと、同じ運番がまだ残っていれば編成カードは不明', () => {
+    it('車庫にいる間は、運用カードも編成カードも入庫の前の運用のまま', () => {
+        const sightings = [sighting('s1', '59', '20104', '09:30')];
+        const op = SightingCarryOver.create(depot).resolveForOperation({
+            sightings,
+            operationNumber: '59',
+            searchTime: at('13:00'),
+        });
+        expect(op && op !== 'unsighted' ? op.sighting.id : op).toBe('s1');
+        const f = SightingCarryOver.create(depot).resolveForFormation({
+            sightings,
+            formationNumber: '20104',
+            searchTime: at('13:00'),
+        });
+        expect(f?.sighting.id).toBe('s1');
+        expect(f?.operationNumber).toBe('59');
+    });
+    it('出庫の区間が始まったら、運用カードは unsighted・編成カードは不明', () => {
+        const sightings = [sighting('s1', '59', '20104', '09:30')];
+        expect(
+            SightingCarryOver.create(depot).resolveForOperation({
+                sightings,
+                operationNumber: '59',
+                searchTime: at('16:15'),
+            }),
+        ).toBe('unsighted');
         expect(
             SightingCarryOver.create(depot).resolveForFormation({
-                sightings: [sighting('s1', '59', '20104', '09:30')],
+                sightings,
                 formationNumber: '20104',
-                searchTime: at('13:00'),
+                searchTime: at('16:15'),
             }),
         ).toBeNull();
+    });
+    it('車庫にいる時間の目撃は、出庫の側の行程に付く', () => {
+        const sightings = [sighting('s9', '59', '20102', '13:00')];
+        // 出庫のあと（b）の運用カードに出る
+        const after = SightingCarryOver.create(depot).resolveForOperation({
+            sightings,
+            operationNumber: '59',
+            searchTime: at('17:00'),
+        });
+        expect(after && after !== 'unsighted' ? after.sighting.id : after).toBe(
+            's9',
+        );
+        // 入庫の前（a）には付かない
+        expect(
+            SightingCarryOver.create(depot).resolveForOperation({
+                sightings,
+                operationNumber: '59',
+                searchTime: at('10:00'),
+            }),
+        ).not.toEqual(expect.objectContaining({ sighting: sightings[0] }));
     });
     it('日の終わりの入庫のあとは、編成カードは最後の運番のまま', () => {
         const r = SightingCarryOver.create(depot).resolveForFormation({
