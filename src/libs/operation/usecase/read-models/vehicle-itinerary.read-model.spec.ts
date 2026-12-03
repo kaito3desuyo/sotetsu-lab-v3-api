@@ -795,5 +795,7 @@ describe('VehicleItineraryReadModel.hasLaterSegmentOfOperation', () => {
         ]);
         expect(m.hasLaterSegmentOfOperation('59', t('11:31'))).toBe(true);
         expect(m.hasLaterSegmentOfOperation('59', t('23:00'))).toBe(false);
+        // 境界: 始まりがちょうど afterSeconds の区間も「あと」に数える（>=）
+        expect(m.hasLaterSegmentOfOperation('59', t('16:15'))).toBe(true);
     });
 });

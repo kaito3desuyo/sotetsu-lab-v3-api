@@ -1607,10 +1607,20 @@ describe('SightingCarryOver（途中入出庫）', () => {
     });
     it('日の終わりの入庫のあとは、編成カードは最後の運番のまま', () => {
         const r = SightingCarryOver.create(depot).resolveForFormation({
-            sightings: [sighting('s3', '59', '20102', '17:00')],
+            sightings: [sighting('s3', '59', '20102', '16:40')],
             formationNumber: '20102',
             searchTime: at('23:30'),
         });
+        expect(r?.sighting.id).toBe('s3');
+        expect(r?.operationNumber).toBe('59');
+    });
+    it('行程の途中（a を走っている時刻）の編成カードは、その運番のまま', () => {
+        const r = SightingCarryOver.create(depot).resolveForFormation({
+            sightings: [sighting('s1', '59', '20104', '09:30')],
+            formationNumber: '20104',
+            searchTime: at('10:00'),
+        });
+        expect(r).not.toBeNull();
         expect(r?.operationNumber).toBe('59');
     });
     it('過去の運用情報の写しは入出庫をまたがない', () => {
