@@ -3,6 +3,7 @@ import {
     ItineraryLinks,
     ItineraryLinkRule,
     ItinerarySegment,
+    isMidDepotBoundary,
 } from './itinerary-link-rule.domain.js';
 
 const t = (hhmm: string) => {
@@ -829,5 +830,51 @@ describe('決まり 3 と途中入出庫', () => {
             }),
         ]);
         expect(edges(links)).toEqual({ a: 'b/2' });
+    });
+
+    it('決まり 1 のつながりは入庫の区間からでも残り、次の出庫の区間とはつながない', () => {
+        const links = ItineraryLinkRule.resolve([
+            seg('a', '59', {
+                tripBlockId: 'blk',
+                startSeconds: t('09:00'),
+                endSeconds: t('11:31'),
+                endStationId: 'Y',
+                depotIn: true,
+            }),
+            seg('x', '61', {
+                tripBlockId: 'blk',
+                startSeconds: t('11:31'),
+                endSeconds: t('12:00'),
+                startStationId: 'Y',
+            }),
+            seg('b', '59', {
+                startSeconds: t('16:15'),
+                endSeconds: t('16:18'),
+                depotOut: true,
+            }),
+        ]);
+        expect(edges(links)).toEqual({ a: 'x/1' });
+        expect(back(links).b).toBeUndefined();
+    });
+});
+
+describe('isMidDepotBoundary', () => {
+    it('前が入庫で次が出庫のときだけ true', () => {
+        expect(
+            isMidDepotBoundary(
+                seg('a', '1', { depotIn: true }),
+                seg('b', '1', { depotOut: true }),
+            ),
+        ).toBe(true);
+        expect(
+            isMidDepotBoundary(seg('a', '1', { depotIn: true }), seg('b', '1')),
+        ).toBe(false);
+        expect(
+            isMidDepotBoundary(
+                seg('a', '1'),
+                seg('b', '1', { depotOut: true }),
+            ),
+        ).toBe(false);
+        expect(isMidDepotBoundary(seg('a', '1'), seg('b', '1'))).toBe(false);
     });
 });
