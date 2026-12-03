@@ -381,7 +381,20 @@ export class SightingCarryOver {
         if (!own) return undefined;
         const at = this.placementOf(own);
         if (!at) return undefined;
-        const segment = at.itinerary.segmentAt(secondsOf(searchTime.toDate()));
+        const seconds = secondsOf(searchTime.toDate());
+        // 行程が途中の入庫で終わり、同じ運番がこのあと出庫で再開するなら、編成カードは不明（日の終わりの入庫は今のまま）
+        const last = at.itinerary.lastSegment;
+        if (
+            last &&
+            seconds >= last.endSeconds &&
+            last.depotIn &&
+            this.itineraries.hasLaterSegmentOfOperation(
+                last.operationNumber,
+                last.endSeconds,
+            )
+        )
+            return null;
+        const segment = at.itinerary.segmentAt(seconds);
         const run = segment ? at.itinerary.runOf(segment) : undefined;
         if (!run) return undefined;
         const assigned = this.assignmentsOf(params.sightings, searchTime).of(

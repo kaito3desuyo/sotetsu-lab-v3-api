@@ -84,6 +84,11 @@ export class VehicleItinerary {
         return this.runList.find((r) => r.includes(segment));
     }
 
+    /** 時刻順の最後の区間 */
+    get lastSegment(): ItinerarySegment | undefined {
+        return this.timeOrdered[this.timeOrdered.length - 1];
+    }
+
     /** その時刻に受け持っている区間 → 直前に終わった区間 → 最初の区間 */
     segmentAt(seconds: number): ItinerarySegment | null {
         return pickAt(this.timeOrdered, seconds);
@@ -171,6 +176,16 @@ export class VehicleItineraryReadModel {
         seconds: number,
     ): ItinerarySegment | null {
         return pickAt(this.byOperation.get(operationNumber) ?? [], seconds);
+    }
+
+    /** その運番に、afterSeconds 以後に始まる区間があるか（入庫のあとに続きがあるかの判定） */
+    hasLaterSegmentOfOperation(
+        operationNumber: string,
+        afterSeconds: number,
+    ): boolean {
+        return (this.byOperation.get(operationNumber) ?? []).some(
+            (s) => s.startSeconds >= afterSeconds,
+        );
     }
 
     /** 目撃（その時刻にその運番と入力された）を結び付ける区間 */

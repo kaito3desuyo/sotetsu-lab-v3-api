@@ -773,3 +773,27 @@ describe('VehicleItineraryReadModel.segmentOfSightingAt', () => {
         );
     });
 });
+
+describe('VehicleItineraryReadModel.hasLaterSegmentOfOperation', () => {
+    it('入庫のあとに同じ運番の区間があれば true、無ければ false', () => {
+        const m = VehicleItineraryReadModel.create([
+            seg({
+                id: 'a',
+                operationNumber: '59',
+                startSeconds: t('09:00'),
+                endSeconds: t('11:31'),
+                depotIn: true,
+            }),
+            seg({
+                id: 'b',
+                operationNumber: '59',
+                startSeconds: t('16:15'),
+                endSeconds: t('23:00'),
+                depotOut: true,
+                depotIn: true,
+            }),
+        ]);
+        expect(m.hasLaterSegmentOfOperation('59', t('11:31'))).toBe(true);
+        expect(m.hasLaterSegmentOfOperation('59', t('23:00'))).toBe(false);
+    });
+});

@@ -1530,3 +1530,101 @@ describe('SightingCarryOver（テストで押さえていなかった形）', ()
         ).toBe('A?');
     });
 });
+
+// 59: 朝の a（〜11:31・入庫）→ 昼は車庫 → b（16:15〜・出庫）→ c（〜23:00・入庫）。58 の z が a へ続く
+const depot = VehicleItineraryReadModel.create([
+    seg({
+        id: 'z',
+        operationNumber: '58',
+        startSeconds: t('05:00'),
+        endSeconds: t('06:00'),
+        nextTripOperationListId: 'a',
+    }),
+    seg({
+        id: 'a',
+        operationNumber: '59',
+        startSeconds: t('09:00'),
+        endSeconds: t('11:31'),
+        depotIn: true,
+    }),
+    seg({
+        id: 'b',
+        operationNumber: '59',
+        startSeconds: t('16:15'),
+        endSeconds: t('16:18'),
+        depotOut: true,
+    }),
+    seg({
+        id: 'c',
+        operationNumber: '59',
+        startSeconds: t('16:23'),
+        endSeconds: t('23:00'),
+        depotIn: true,
+    }),
+]);
+const operationsDepot = [
+    { operationId: 'op-58', operationNumber: '58' },
+    { operationId: 'op-59', operationNumber: '59' },
+] as never;
+
+describe('SightingCarryOver（途中入出庫）', () => {
+    it('入庫の前だけに目撃があれば、出庫のあとの運用カードは unsighted', () => {
+        expect(
+            SightingCarryOver.create(depot).resolveForOperation({
+                sightings: [sighting('s1', '59', '20104', '09:30')],
+                operationNumber: '59',
+                searchTime: at('17:00'),
+            }),
+        ).toBe('unsighted');
+    });
+    it('入出庫の間（車庫にいる時間）の運用カードは、入庫の前の目撃のまま', () => {
+        const r = SightingCarryOver.create(depot).resolveForOperation({
+            sightings: [sighting('s1', '59', '20104', '09:30')],
+            operationNumber: '59',
+            searchTime: at('13:00'),
+        });
+        expect(r && r !== 'unsighted' ? r.sighting.id : r).toBe('s1');
+    });
+    it('出庫のあとに別の編成を目撃すれば、その編成が割り当たる', () => {
+        const r = SightingCarryOver.create(depot).resolveForOperation({
+            sightings: [
+                sighting('s1', '59', '20104', '09:30'),
+                sighting('s2', '59', '20102', '16:57'),
+            ],
+            operationNumber: '59',
+            searchTime: at('17:00'),
+        });
+        expect(r && r !== 'unsighted' ? r.sighting.id : r).toBe('s2');
+    });
+    it('入庫したあと、同じ運番がまだ残っていれば編成カードは不明', () => {
+        expect(
+            SightingCarryOver.create(depot).resolveForFormation({
+                sightings: [sighting('s1', '59', '20104', '09:30')],
+                formationNumber: '20104',
+                searchTime: at('13:00'),
+            }),
+        ).toBeNull();
+    });
+    it('日の終わりの入庫のあとは、編成カードは最後の運番のまま', () => {
+        const r = SightingCarryOver.create(depot).resolveForFormation({
+            sightings: [sighting('s3', '59', '20102', '17:00')],
+            formationNumber: '20102',
+            searchTime: at('23:30'),
+        });
+        expect(r?.operationNumber).toBe('59');
+    });
+    it('過去の運用情報の写しは入出庫をまたがない', () => {
+        const out = SightingCarryOver.create(depot).buildCarried({
+            sightings: [sighting('s1', '58', '20104', '05:30')],
+            operations: operationsDepot,
+        });
+        // 58 → 59（a で終わる行程）の写しは 1 枠だけ。b・c の枠（16:15 以後）には写さない
+        expect(out).toHaveLength(1);
+        expect(out[0]).toEqual(
+            expect.objectContaining({
+                id: 's1#59',
+                carriedRunStartSeconds: t('09:00'),
+            }),
+        );
+    });
+});
