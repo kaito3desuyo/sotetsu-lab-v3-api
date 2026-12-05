@@ -1663,12 +1663,14 @@ describe('SightingCarryOver（途中入出庫）', () => {
         });
         expect(op).not.toBe('unsighted');
         expect(op).not.toBeNull();
+        expect(op && op !== 'unsighted' ? op.sighting.id : op).toBe('s1');
         const f = SightingCarryOver.create(same).resolveForFormation({
             sightings,
             formationNumber: '20104',
             searchTime: at('12:00'),
         });
         expect(f).not.toBeNull();
+        expect(f?.operationNumber).toBe('59');
         expect(f?.sightedAsOperation).not.toBeNull();
     });
     it('出庫のあとの区間で別の編成を目撃していれば、元の編成の編成カードは不明', () => {
@@ -1733,14 +1735,58 @@ describe('SightingCarryOver（途中入出庫）', () => {
         ).not.toBeNull();
     });
     it('入庫のあとに元の編成を枠の無い運番で目撃していれば推定しない', () => {
+        const sightings = [
+            sighting('s1', '59', '20104', '09:30'),
+            sighting('s3', '100', '20104', '14:00'),
+        ];
         expect(
             SightingCarryOver.create(depot).resolveForOperation({
-                sightings: [
-                    sighting('s1', '59', '20104', '09:30'),
-                    sighting('s3', '100', '20104', '14:00'),
-                ],
+                sightings,
                 operationNumber: '59',
                 searchTime: at('17:00'),
+            }),
+        ).toBe('unsighted');
+        // 編成カードは一番新しい目撃（枠の無い運番）が行程に結び付かないので、今の判定へ落とす（undefined）
+        expect(
+            SightingCarryOver.create(depot).resolveForFormation({
+                sightings,
+                formationNumber: '20104',
+                searchTime: at('17:00'),
+            }),
+        ).toBeUndefined();
+    });
+    it('入庫のあとに元の編成を別の行程で目撃していれば推定しない', () => {
+        const other = VehicleItineraryReadModel.create([
+            seg({
+                id: 'a',
+                operationNumber: '59',
+                startSeconds: t('09:00'),
+                endSeconds: t('11:31'),
+                depotIn: true,
+            }),
+            seg({
+                id: 'e',
+                operationNumber: '60',
+                startSeconds: t('14:00'),
+                endSeconds: t('15:00'),
+            }),
+            seg({
+                id: 'b',
+                operationNumber: '59',
+                startSeconds: t('16:15'),
+                endSeconds: t('16:18'),
+                depotOut: true,
+            }),
+        ]);
+        const sightings = [
+            sighting('s1', '59', '20104', '09:30'),
+            sighting('s4', '60', '20104', '14:30'),
+        ];
+        expect(
+            SightingCarryOver.create(other).resolveForOperation({
+                sightings,
+                operationNumber: '59',
+                searchTime: at('16:30'),
             }),
         ).toBe('unsighted');
     });

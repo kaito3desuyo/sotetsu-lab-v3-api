@@ -291,7 +291,9 @@ export class SightingCarryOver {
             }
         }
         // 5. 途中入出庫をまたぐ推測。出庫のあとの行程に実目撃が無ければ、入庫の前の行程の最後の枠の編成を続ける。
-        // 行程表の順にたどるので、入出庫が続いても前から連なる（推測した B は sighted に足さない）
+        // 行程表の順にたどるので、入出庫が続いても前から連なる（推測した B は sighted に足さない）。
+        // all() は先頭の区間の時刻順なので A が B より先に来る前提。頭の無い輪を切った残りの行程は時刻順の保証が無く、
+        // その場合は A の推測が B より後になって連鎖しないことがある（入庫のあとに出庫が続く輪は実データでは起きない想定）
         for (const itinerary of this.itineraries.all()) {
             if (sighted.has(itinerary)) continue;
             const before = this.itineraries.depotPredecessorOf(itinerary);
@@ -455,7 +457,8 @@ export class SightingCarryOver {
     >(params: { sightings: S[]; operations: O[] }): S[] {
         const out: S[] = [];
         const assignments = this.assignmentsOf(params.sightings);
-        // 行程ごとの、終えたときの seen。入出庫でつながる行程は前の行程の続きから数える（id を重ねない）
+        // 行程ごとの、終えたときの seen。入出庫でつながる行程は前の行程の続きから数える（id を重ねない）。
+        // all() で A が B より先に来る前提（先頭の区間の時刻順。頭の無い輪の残りは保証が無く、その場合は数え直しになる）
         const finals = new Map<VehicleItinerary, Map<string, number>>();
         for (const itinerary of this.itineraries.all()) {
             const before = this.itineraries.depotPredecessorOf(itinerary);
