@@ -912,4 +912,30 @@ describe('VehicleItineraryReadModel（途中入出庫の前後）', () => {
             m.itineraryOf('b'),
         );
     });
+
+    it('出庫の区間が別の区間から先につながり行程の途中にあるなら、入庫の行程の次は undefined', () => {
+        const x = seg({
+            id: 'x',
+            operationNumber: '60',
+            startSeconds: t('16:00'),
+            endSeconds: t('16:10'),
+            nextTripOperationListId: 'b',
+        });
+        const m = VehicleItineraryReadModel.create([a, x, b]);
+        expect(m.itineraryOf('b')!.segments).toEqual([x, b]);
+        expect(m.depotSuccessorOf(m.itineraryOf('a')!)).toBeUndefined();
+    });
+    it('入庫の区間が行程の途中（あとに続きがある）なら、出庫の行程の前は undefined', () => {
+        const y = seg({
+            id: 'y',
+            operationNumber: '60',
+            startSeconds: t('12:00'),
+            endSeconds: t('12:10'),
+        });
+        const a2 = { ...a, nextTripOperationListId: 'y' };
+        const m = VehicleItineraryReadModel.create([a2, y, b]);
+        expect(m.itineraryOf('a')!.segments).toEqual([a2, y]);
+        expect(m.itineraryOf('b')!.segments).toEqual([b]);
+        expect(m.depotPredecessorOf(m.itineraryOf('b')!)).toBeUndefined();
+    });
 });

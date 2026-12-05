@@ -104,6 +104,8 @@ export class VehicleItineraryReadModel {
         private readonly next: Map<string, ItineraryLink>,
         private readonly previous: Map<string, ItineraryLink>,
         private readonly byOperation: Map<string, ItinerarySegment[]>,
+        /** 区間の id → 同じ運番の時刻順の一覧の中の位置 */
+        private readonly positionInOperation: Map<string, number>,
     ) {}
 
     static create(segments: ItinerarySegment[]): VehicleItineraryReadModel {
@@ -111,10 +113,13 @@ export class VehicleItineraryReadModel {
         const { next, previous } = ItineraryLinkRule.resolve(sorted);
 
         const byOperation = new Map<string, ItinerarySegment[]>();
+        const positionInOperation = new Map<string, number>();
         for (const s of sorted) {
             if (!byOperation.has(s.operationNumber))
                 byOperation.set(s.operationNumber, []);
-            byOperation.get(s.operationNumber)!.push(s);
+            const list = byOperation.get(s.operationNumber)!;
+            positionInOperation.set(s.id, list.length);
+            list.push(s);
         }
 
         // 頭（前の無い区間）からたどる。輪になって頭の無いものは、いちばん早い区間で切る
@@ -143,6 +148,7 @@ export class VehicleItineraryReadModel {
             next,
             previous,
             byOperation,
+            positionInOperation,
         );
     }
 
@@ -224,7 +230,7 @@ export class VehicleItineraryReadModel {
         const last = itinerary.lastSegment;
         if (!last) return undefined;
         const list = this.byOperation.get(last.operationNumber) ?? [];
-        const n = list[list.indexOf(last) + 1];
+        const n = list[(this.positionInOperation.get(last.id) ?? -2) + 1];
         if (!n || !isMidDepotBoundary(last, n)) return undefined;
         const found = this.itineraryOf(n.id);
         return found?.segments[0] === n ? found : undefined;
@@ -240,7 +246,7 @@ export class VehicleItineraryReadModel {
         const first = itinerary.segments[0];
         if (!first) return undefined;
         const list = this.byOperation.get(first.operationNumber) ?? [];
-        const i = list.indexOf(first);
+        const i = this.positionInOperation.get(first.id) ?? -1;
         const p = i > 0 ? list[i - 1] : undefined;
         if (!p || !isMidDepotBoundary(p, first)) return undefined;
         const found = this.itineraryOf(p.id);
