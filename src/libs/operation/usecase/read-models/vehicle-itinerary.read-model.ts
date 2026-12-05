@@ -206,17 +206,28 @@ export class VehicleItineraryReadModel {
     }
 
     /**
+     * 行程の最後の区間（入庫）のすぐ次（同じ運番・時刻順）の出庫の区間。入庫から出庫への途中入出庫でなければ undefined。
+     * 出庫の区間が別の区間から先につながっていて行程の先頭でなくても返す
+     */
+    depotNextSegmentOf(
+        itinerary: VehicleItinerary,
+    ): ItinerarySegment | undefined {
+        const last = itinerary.lastSegment;
+        if (!last) return undefined;
+        const list = this.byOperation.get(last.operationNumber) ?? [];
+        const n = list[(this.positionInOperation.get(last.id) ?? -2) + 1];
+        return n && isMidDepotBoundary(last, n) ? n : undefined;
+    }
+
+    /**
      * 途中入庫でつながらなかった、あとの行程。行程の最後の区間のすぐ次（同じ運番・時刻順）が出庫で、
      * その区間が行程の先頭のときだけ返す
      */
     depotSuccessorOf(
         itinerary: VehicleItinerary,
     ): VehicleItinerary | undefined {
-        const last = itinerary.lastSegment;
-        if (!last) return undefined;
-        const list = this.byOperation.get(last.operationNumber) ?? [];
-        const n = list[(this.positionInOperation.get(last.id) ?? -2) + 1];
-        if (!n || !isMidDepotBoundary(last, n)) return undefined;
+        const n = this.depotNextSegmentOf(itinerary);
+        if (!n) return undefined;
         const found = this.itineraryOf(n.id);
         return found?.segments[0] === n ? found : undefined;
     }

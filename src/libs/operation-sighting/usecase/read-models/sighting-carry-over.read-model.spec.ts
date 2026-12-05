@@ -1733,6 +1733,14 @@ describe('SightingCarryOver（途中入出庫）', () => {
         expect(
             r && r !== 'unsighted' ? r.sightedAsOperation : r,
         ).not.toBeNull();
+        const f = SightingCarryOver.create(twice).resolveForFormation({
+            sightings: [sighting('s1', '59', '20104', '09:30')],
+            formationNumber: '20104',
+            searchTime: at('16:30'),
+        });
+        expect(f?.sighting.id).toBe('s1');
+        expect(f?.operationNumber).toBe('59');
+        expect(f?.sightedAsOperation).not.toBeNull();
     });
     it('入庫のあとに元の編成を枠の無い運番で目撃していれば推定しない', () => {
         const sightings = [
@@ -1754,6 +1762,57 @@ describe('SightingCarryOver（途中入出庫）', () => {
                 searchTime: at('17:00'),
             }),
         ).toBeUndefined();
+    });
+    it('入庫の前の枠の途中で元の編成を枠の無い運番で目撃していれば、出庫のあとに推定しない', () => {
+        const sightings = [
+            sighting('s1', '59', '20104', '09:30'),
+            sighting('s3', '100', '20104', '10:30'),
+        ];
+        expect(
+            SightingCarryOver.create(depot).resolveForOperation({
+                sightings,
+                operationNumber: '59',
+                searchTime: at('17:00'),
+            }),
+        ).toBe('unsighted');
+        // 58 から続く a の枠の写し（s1#58）だけで、出庫のあとの枠（#59#2）の写しは無い
+        expect(
+            SightingCarryOver.create(depot)
+                .buildCarried({ sightings, operations: operationsDepot })
+                .map((c) => c.id),
+        ).toEqual(['s1#58']);
+    });
+    it('出庫の区間が別の区間から先につながっていて行程の先頭でなければ、編成カードは不明', () => {
+        const linked = VehicleItineraryReadModel.create([
+            seg({
+                id: 'a',
+                operationNumber: '59',
+                startSeconds: t('09:00'),
+                endSeconds: t('11:31'),
+                depotIn: true,
+            }),
+            seg({
+                id: 'x',
+                operationNumber: '60',
+                startSeconds: t('16:00'),
+                endSeconds: t('16:10'),
+                nextTripOperationListId: 'b',
+            }),
+            seg({
+                id: 'b',
+                operationNumber: '59',
+                startSeconds: t('16:15'),
+                endSeconds: t('16:18'),
+                depotOut: true,
+            }),
+        ]);
+        expect(
+            SightingCarryOver.create(linked).resolveForFormation({
+                sightings: [sighting('s1', '59', '20104', '09:30')],
+                formationNumber: '20104',
+                searchTime: at('17:00'),
+            }),
+        ).toBeNull();
     });
     it('入庫のあとに元の編成を別の行程で目撃していれば推定しない', () => {
         const other = VehicleItineraryReadModel.create([
@@ -1789,6 +1848,13 @@ describe('SightingCarryOver（途中入出庫）', () => {
                 searchTime: at('16:30'),
             }),
         ).toBe('unsighted');
+        const f = SightingCarryOver.create(other).resolveForFormation({
+            sightings,
+            formationNumber: '20104',
+            searchTime: at('16:30'),
+        });
+        expect(f?.sighting.id).toBe('s4');
+        expect(f?.operationNumber).toBe('60');
     });
     it('車庫にいる時間の目撃は、出庫の側の行程に付く', () => {
         const sightings = [sighting('s9', '59', '20102', '13:00')];

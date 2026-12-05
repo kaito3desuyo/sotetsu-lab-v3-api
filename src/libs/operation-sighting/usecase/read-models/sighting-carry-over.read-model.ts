@@ -304,13 +304,22 @@ export class SightingCarryOver {
             const a = run ? byRun.get(run) : undefined;
             const formationNumber = a?.formationNumber;
             if (!a || !formationNumber) continue;
-            // 入庫の前の最後の区間の終わりから出庫のあとの最後の区間の終わりまでに、別の行程・枠の無い運番で目撃されていれば当てない
+            // 元の目撃（入庫の前の最後の区間の終わりのほうが早ければそちら）から出庫のあとの最後の区間の終わりまでに、
+            // 別の行程・枠の無い運番で目撃されていれば当てない（段 2〜4 の from と同じ考え方）
+            const from = Math.min(
+                secondsOf(a.sighting.sightingTime),
+                beforeLast.endSeconds,
+            );
+            // 元の目撃の行程（入出庫が続くと before とは限らない）は別の所に数えない
+            const sourceItinerary = placed.find((p) => p.s === a.sighting)?.at
+                ?.itinerary;
             const away = placed.some(
                 (o) =>
                     o.formationNumber === formationNumber &&
                     o.at?.itinerary !== before &&
+                    o.at?.itinerary !== sourceItinerary &&
                     o.at?.itinerary !== itinerary &&
-                    beforeLast.endSeconds <= o.seconds &&
+                    from <= o.seconds &&
                     o.seconds <= afterLast.endSeconds,
             );
             if (away) continue;
@@ -417,16 +426,17 @@ export class SightingCarryOver {
         let itinerary = at.itinerary;
         for (;;) {
             const last = itinerary.lastSegment;
-            const next = this.itineraries.depotSuccessorOf(itinerary);
-            const head = next?.segments[0];
+            const n = this.itineraries.depotNextSegmentOf(itinerary);
             if (
                 !last?.depotIn ||
                 seconds < last.endSeconds ||
-                !next ||
-                !head ||
-                head.startSeconds > seconds
+                !n ||
+                n.startSeconds > seconds
             )
                 break;
+            const next = this.itineraries.depotSuccessorOf(itinerary);
+            // 出庫の区間がもう始まっているのに行程の先頭でない（別の区間から先につながる）なら、推定を引けないので不明
+            if (!next) return null;
             itinerary = next;
         }
         const segment = itinerary.segmentAt(seconds);

@@ -12,10 +12,7 @@ export type SightingCorroborationFacts = {
 };
 
 export type SightingCorroborationValue =
-    | 'corroborated'
-    | 'conflicting'
-    | 'uncorroborated'
-    | 'invalidated';
+    'corroborated' | 'conflicting' | 'uncorroborated' | 'invalidated';
 
 export type SightingCorroborationCounts = Record<
     SightingCorroborationValue,
