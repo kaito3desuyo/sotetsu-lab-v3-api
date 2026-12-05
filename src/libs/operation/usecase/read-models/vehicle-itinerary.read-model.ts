@@ -1,5 +1,6 @@
 import {
     compareSegmentsByTime,
+    isMidDepotBoundary,
     ItineraryLink,
     ItineraryLinkRule,
     ItinerarySegment,
@@ -211,5 +212,38 @@ export class VehicleItineraryReadModel {
     ): VehicleItinerary | undefined {
         const segment = this.segmentOfOperationAt(operationNumber, seconds);
         return segment ? this.itineraryOf(segment.id) : undefined;
+    }
+
+    /**
+     * 途中入庫でつながらなかった、あとの行程。行程の最後の区間のすぐ次（同じ運番・時刻順）が出庫で、
+     * その区間が行程の先頭のときだけ返す
+     */
+    depotSuccessorOf(
+        itinerary: VehicleItinerary,
+    ): VehicleItinerary | undefined {
+        const last = itinerary.lastSegment;
+        if (!last) return undefined;
+        const list = this.byOperation.get(last.operationNumber) ?? [];
+        const n = list[list.indexOf(last) + 1];
+        if (!n || !isMidDepotBoundary(last, n)) return undefined;
+        const found = this.itineraryOf(n.id);
+        return found?.segments[0] === n ? found : undefined;
+    }
+
+    /**
+     * 途中出庫でつながらなかった、まえの行程。行程の先頭の区間のすぐ前（同じ運番・時刻順）が入庫で、
+     * その区間が行程の最後（時刻順）のときだけ返す
+     */
+    depotPredecessorOf(
+        itinerary: VehicleItinerary,
+    ): VehicleItinerary | undefined {
+        const first = itinerary.segments[0];
+        if (!first) return undefined;
+        const list = this.byOperation.get(first.operationNumber) ?? [];
+        const i = list.indexOf(first);
+        const p = i > 0 ? list[i - 1] : undefined;
+        if (!p || !isMidDepotBoundary(p, first)) return undefined;
+        const found = this.itineraryOf(p.id);
+        return found?.lastSegment === p ? found : undefined;
     }
 }

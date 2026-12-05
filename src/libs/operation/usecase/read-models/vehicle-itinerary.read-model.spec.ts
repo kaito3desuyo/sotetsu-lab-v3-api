@@ -840,3 +840,76 @@ describe('VehicleItineraryReadModel.hasSegmentOfOperationStartedBetween', () => 
         ).toBe(false);
     });
 });
+
+describe('VehicleItineraryReadModel（途中入出庫の前後）', () => {
+    const a = seg({
+        id: 'a',
+        operationNumber: '59',
+        startSeconds: t('09:00'),
+        endSeconds: t('11:31'),
+        depotIn: true,
+    });
+    const b = seg({
+        id: 'b',
+        operationNumber: '59',
+        startSeconds: t('16:15'),
+        endSeconds: t('16:18'),
+        depotOut: true,
+    });
+    const c = seg({
+        id: 'c',
+        operationNumber: '59',
+        startSeconds: t('16:23'),
+        endSeconds: t('23:00'),
+        depotIn: true,
+    });
+
+    it('入庫のあとの出庫の行程を引け、出庫の前の入庫の行程も引ける', () => {
+        const m = VehicleItineraryReadModel.create([a, b, c]);
+        const ia = m.itineraryOf('a')!;
+        const ib = m.itineraryOf('b')!;
+        expect(ia).not.toBe(ib);
+        expect(m.depotSuccessorOf(ia)).toBe(ib);
+        expect(m.depotPredecessorOf(ib)).toBe(ia);
+    });
+    it('日の終わりの入庫（c）には次が無く、最初の行程には前が無い', () => {
+        const m = VehicleItineraryReadModel.create([a, b, c]);
+        expect(m.depotSuccessorOf(m.itineraryOf('b')!)).toBeUndefined();
+        expect(m.depotPredecessorOf(m.itineraryOf('a')!)).toBeUndefined();
+    });
+    it('入庫の次が出庫でないなら、どちらも undefined', () => {
+        const next = seg({
+            id: 'n',
+            operationNumber: '59',
+            startSeconds: t('16:15'),
+            endSeconds: t('16:18'),
+        });
+        const m = VehicleItineraryReadModel.create([a, next]);
+        expect(m.depotSuccessorOf(m.itineraryOf('a')!)).toBeUndefined();
+        expect(m.depotPredecessorOf(m.itineraryOf('n')!)).toBeUndefined();
+    });
+    it('入出庫が 2 回続くとき、b の行程の次は d の行程', () => {
+        const b2 = seg({
+            id: 'b',
+            operationNumber: '59',
+            startSeconds: t('16:15'),
+            endSeconds: t('16:18'),
+            depotOut: true,
+            depotIn: true,
+        });
+        const d = seg({
+            id: 'd',
+            operationNumber: '59',
+            startSeconds: t('18:00'),
+            endSeconds: t('18:30'),
+            depotOut: true,
+        });
+        const m = VehicleItineraryReadModel.create([a, b2, d]);
+        expect(m.depotSuccessorOf(m.itineraryOf('b')!)).toBe(
+            m.itineraryOf('d'),
+        );
+        expect(m.depotPredecessorOf(m.itineraryOf('d')!)).toBe(
+            m.itineraryOf('b'),
+        );
+    });
+});
