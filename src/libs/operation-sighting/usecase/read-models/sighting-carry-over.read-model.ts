@@ -290,6 +290,35 @@ export class SightingCarryOver {
                 });
             }
         }
+        // 5. 途中入出庫をまたぐ推測。出庫のあとの行程に実目撃が無ければ、入庫の前の行程の最後の枠の編成を続ける。
+        // 行程表の順にたどるので、入出庫が続いても前から連なる（推測した B は sighted に足さない）
+        for (const itinerary of this.itineraries.all()) {
+            if (sighted.has(itinerary)) continue;
+            const before = this.itineraries.depotPredecessorOf(itinerary);
+            const beforeLast = before?.lastSegment;
+            const afterLast = itinerary.lastSegment;
+            if (!before || !beforeLast || !afterLast) continue;
+            const run = before.runOf(beforeLast);
+            const a = run ? byRun.get(run) : undefined;
+            const formationNumber = a?.formationNumber;
+            if (!a || !formationNumber) continue;
+            // 入庫の前の最後の区間の終わりから出庫のあとの最後の区間の終わりまでに、別の行程・枠の無い運番で目撃されていれば当てない
+            const away = placed.some(
+                (o) =>
+                    o.formationNumber === formationNumber &&
+                    o.at?.itinerary !== before &&
+                    o.at?.itinerary !== itinerary &&
+                    beforeLast.endSeconds <= o.seconds &&
+                    o.seconds <= afterLast.endSeconds,
+            );
+            if (away) continue;
+            for (const r of itinerary.runs())
+                byRun.set(r, {
+                    sighting: a.sighting,
+                    formationNumber,
+                    inferred: true,
+                });
+        }
         return new RunAssignments(byRun, sighted);
     }
 
@@ -382,21 +411,24 @@ export class SightingCarryOver {
         const at = this.placementOf(own);
         if (!at) return undefined;
         const seconds = secondsOf(searchTime.toDate());
-        // 行程が途中の入庫で終わり、同じ運番の出庫がもう始まっていれば、編成カードは不明（車庫にいる間・日の終わりの入庫は今のまま）
-        const last = at.itinerary.lastSegment;
-        if (
-            last &&
-            seconds >= last.endSeconds &&
-            last.depotIn &&
-            this.itineraries.hasSegmentOfOperationStartedBetween(
-                last.operationNumber,
-                last.endSeconds,
-                seconds,
+        // 行程が途中の入庫で終わり、出庫の行程がもう始まっていれば、そちらの枠を引く（車庫にいる間・日の終わりの入庫は今のまま）
+        let itinerary = at.itinerary;
+        for (;;) {
+            const last = itinerary.lastSegment;
+            const next = this.itineraries.depotSuccessorOf(itinerary);
+            const head = next?.segments[0];
+            if (
+                !last?.depotIn ||
+                seconds < last.endSeconds ||
+                !next ||
+                !head ||
+                head.startSeconds > seconds
             )
-        )
-            return null;
-        const segment = at.itinerary.segmentAt(seconds);
-        const run = segment ? at.itinerary.runOf(segment) : undefined;
+                break;
+            itinerary = next;
+        }
+        const segment = itinerary.segmentAt(seconds);
+        const run = segment ? itinerary.runOf(segment) : undefined;
         if (!run) return undefined;
         const assigned = this.assignmentsOf(params.sightings, searchTime).of(
             run,
@@ -423,8 +455,14 @@ export class SightingCarryOver {
     >(params: { sightings: S[]; operations: O[] }): S[] {
         const out: S[] = [];
         const assignments = this.assignmentsOf(params.sightings);
+        // 行程ごとの、終えたときの seen。入出庫でつながる行程は前の行程の続きから数える（id を重ねない）
+        const finals = new Map<VehicleItinerary, Map<string, number>>();
         for (const itinerary of this.itineraries.all()) {
-            const seen = new Map<string, number>();
+            const before = this.itineraries.depotPredecessorOf(itinerary);
+            const seen = new Map<string, number>(
+                (before && finals.get(before)) ?? [],
+            );
+            finals.set(itinerary, seen);
             for (const run of itinerary.runs()) {
                 const number = run[0].operationNumber;
                 const nth = (seen.get(number) ?? 0) + 1;
