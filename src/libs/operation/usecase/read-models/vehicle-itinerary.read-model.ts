@@ -1,9 +1,9 @@
 import {
     compareSegmentsByTime,
+    isMidDepotBoundary,
     ItineraryLink,
     ItineraryLinkRule,
     ItinerarySegment,
-    partitionPoint,
 } from '../../domain/itinerary-link-rule.domain.js';
 
 /**
@@ -103,6 +103,8 @@ export class VehicleItineraryReadModel {
         private readonly next: Map<string, ItineraryLink>,
         private readonly previous: Map<string, ItineraryLink>,
         private readonly byOperation: Map<string, ItinerarySegment[]>,
+        /** 区間の id → 同じ運番の時刻順の一覧の中の位置 */
+        private readonly positionInOperation: Map<string, number>,
     ) {}
 
     static create(segments: ItinerarySegment[]): VehicleItineraryReadModel {
@@ -110,10 +112,13 @@ export class VehicleItineraryReadModel {
         const { next, previous } = ItineraryLinkRule.resolve(sorted);
 
         const byOperation = new Map<string, ItinerarySegment[]>();
+        const positionInOperation = new Map<string, number>();
         for (const s of sorted) {
             if (!byOperation.has(s.operationNumber))
                 byOperation.set(s.operationNumber, []);
-            byOperation.get(s.operationNumber)!.push(s);
+            const list = byOperation.get(s.operationNumber)!;
+            positionInOperation.set(s.id, list.length);
+            list.push(s);
         }
 
         // 頭（前の無い区間）からたどる。輪になって頭の無いものは、いちばん早い区間で切る
@@ -142,6 +147,7 @@ export class VehicleItineraryReadModel {
             next,
             previous,
             byOperation,
+            positionInOperation,
         );
     }
 
@@ -179,20 +185,6 @@ export class VehicleItineraryReadModel {
         return pickAt(this.byOperation.get(operationNumber) ?? [], seconds);
     }
 
-    /**
-     * その運番に、afterSeconds 以後・untilSeconds 以前に始まる区間（両端を含む。入庫の到着と出庫の発車が同じ時刻でも数える）があるか。
-     * 入庫のあとの続き（出庫）がもう始まったかの判定。運番ごとの配列は時刻順なので二分探索する
-     */
-    hasSegmentOfOperationStartedBetween(
-        operationNumber: string,
-        afterSeconds: number,
-        untilSeconds: number,
-    ): boolean {
-        const list = this.byOperation.get(operationNumber) ?? [];
-        const i = partitionPoint(list, (s) => s.startSeconds < afterSeconds);
-        return i < list.length && list[i].startSeconds <= untilSeconds;
-    }
-
     /** 目撃（その時刻にその運番と入力された）を結び付ける区間 */
     segmentOfSightingAt(
         operationNumber: string,
@@ -211,5 +203,49 @@ export class VehicleItineraryReadModel {
     ): VehicleItinerary | undefined {
         const segment = this.segmentOfOperationAt(operationNumber, seconds);
         return segment ? this.itineraryOf(segment.id) : undefined;
+    }
+
+    /**
+     * 行程の最後の区間（入庫）のすぐ次（同じ運番・時刻順）の出庫の区間。入庫から出庫への途中入出庫でなければ undefined。
+     * 出庫の区間が別の区間から先につながっていて行程の先頭でなくても返す
+     */
+    depotNextSegmentOf(
+        itinerary: VehicleItinerary,
+    ): ItinerarySegment | undefined {
+        const last = itinerary.lastSegment;
+        if (!last) return undefined;
+        const list = this.byOperation.get(last.operationNumber) ?? [];
+        const n = list[(this.positionInOperation.get(last.id) ?? -2) + 1];
+        return n && isMidDepotBoundary(last, n) ? n : undefined;
+    }
+
+    /**
+     * 途中入庫でつながらなかった、あとの行程。行程の最後の区間のすぐ次（同じ運番・時刻順）が出庫で、
+     * その区間が行程の先頭のときだけ返す
+     */
+    depotSuccessorOf(
+        itinerary: VehicleItinerary,
+    ): VehicleItinerary | undefined {
+        const n = this.depotNextSegmentOf(itinerary);
+        if (!n) return undefined;
+        const found = this.itineraryOf(n.id);
+        return found?.segments[0] === n ? found : undefined;
+    }
+
+    /**
+     * 途中出庫でつながらなかった、まえの行程。行程の先頭の区間のすぐ前（同じ運番・時刻順）が入庫で、
+     * その区間が行程の最後（時刻順）のときだけ返す
+     */
+    depotPredecessorOf(
+        itinerary: VehicleItinerary,
+    ): VehicleItinerary | undefined {
+        const first = itinerary.segments[0];
+        if (!first) return undefined;
+        const list = this.byOperation.get(first.operationNumber) ?? [];
+        const i = this.positionInOperation.get(first.id) ?? -1;
+        const p = i > 0 ? list[i - 1] : undefined;
+        if (!p || !isMidDepotBoundary(p, first)) return undefined;
+        const found = this.itineraryOf(p.id);
+        return found?.lastSegment === p ? found : undefined;
     }
 }
