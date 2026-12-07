@@ -56,6 +56,23 @@ describe('InvalidateSharedCacheCommand', () => {
         expect(process.exitCode).toBeUndefined();
     });
 
+    it('--calendar はダイヤのタグ（小文字）にして --tag と合わせて捨てる', async () => {
+        await command.run([], {
+            calendar: ['806BA3C7-aaaa', 'f61f2a44-bbbb'],
+            tag: ['sighting-date:2026-12-07'],
+        });
+
+        expect(sharedCache.invalidate).toHaveBeenCalledTimes(1);
+        expect(sharedCache.invalidate).toHaveBeenCalledWith({
+            tags: [
+                'sighting-date:2026-12-07',
+                'calendar:806ba3c7-aaaa',
+                'calendar:f61f2a44-bbbb',
+            ],
+        });
+        expect(process.exitCode).toBeUndefined();
+    });
+
     it('どちらも無ければ呼ばずに exitCode 1', async () => {
         await command.run([], {});
 
@@ -105,5 +122,9 @@ describe('InvalidateSharedCacheCommand', () => {
         expect(
             command.parseNamespace('y', command.parseNamespace('x')),
         ).toEqual(['x', 'y']);
+        expect(command.parseCalendar('b', command.parseCalendar('a'))).toEqual([
+            'a',
+            'b',
+        ]);
     });
 });
