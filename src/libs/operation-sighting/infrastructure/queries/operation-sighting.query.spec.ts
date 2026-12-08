@@ -270,14 +270,17 @@ describe('OperationSightingQuery - findManyBySpecificPeriod', () => {
         );
     });
 
-    it('formationNumber があれば編成を join して番号で絞る（列は選ばない）', async () => {
+    it('formationNumber があれば編成を選んで番号で絞る', async () => {
         await query.findManyBySpecificPeriod({
             start: '2026-11-01',
             end: '2026-11-12',
             formationNumber: '10701',
         });
 
-        expect(currentQueryBuilder.innerJoin).toHaveBeenCalledWith('sighting.formation', 'formation');
+        expect(currentQueryBuilder.leftJoinAndSelect).toHaveBeenCalledWith(
+            'sighting.formation',
+            'formation',
+        );
         expect(currentQueryBuilder.andWhere).toHaveBeenCalledWith('formation.formationNumber = :formationNumber', {
             formationNumber: '10701',
         });
@@ -302,6 +305,53 @@ describe('OperationSightingQuery - findManyBySpecificPeriod', () => {
     it('formationNumber が無ければ編成を join しない', async () => {
         await query.findManyBySpecificPeriod({ start: '2026-11-01', end: '2026-11-12' });
 
-        expect(currentQueryBuilder.innerJoin).not.toHaveBeenCalled();
+        expect(
+            currentQueryBuilder.leftJoinAndSelect,
+        ).not.toHaveBeenCalledWith('sighting.formation', 'formation');
+    });
+
+    it('operationNumber があれば運用番号で絞り、編成と運用を 1 回ずつ選ぶ', async () => {
+        await query.findManyBySpecificPeriod({
+            start: '2026-11-01',
+            end: '2026-11-12',
+            operationNumber: '70',
+        });
+
+        expect(currentQueryBuilder.andWhere).toHaveBeenCalledWith(
+            'operation.operationNumber = :operationNumber',
+            { operationNumber: '70' },
+        );
+        const joins = currentQueryBuilder.leftJoinAndSelect.mock.calls.map(
+            (c: unknown[]) => c[1],
+        );
+        expect(joins.filter((a: unknown) => a === 'formation')).toHaveLength(1);
+        expect(joins.filter((a: unknown) => a === 'operation')).toHaveLength(1);
+    });
+
+    it('formationNumber と operationNumber の両方でも編成と運用の join は 1 回ずつ', async () => {
+        await query.findManyBySpecificPeriod({
+            start: '2026-11-01',
+            end: '2026-11-12',
+            formationNumber: '10701',
+            operationNumber: '70',
+        });
+
+        const joins = currentQueryBuilder.leftJoinAndSelect.mock.calls.map(
+            (c: unknown[]) => c[1],
+        );
+        expect(joins.filter((a: unknown) => a === 'formation')).toHaveLength(1);
+        expect(joins.filter((a: unknown) => a === 'operation')).toHaveLength(1);
+    });
+
+    it('operationNumber が無ければ運用番号で絞らない', async () => {
+        await query.findManyBySpecificPeriod({
+            start: '2026-11-01',
+            end: '2026-11-12',
+        });
+
+        expect(currentQueryBuilder.andWhere).not.toHaveBeenCalledWith(
+            'operation.operationNumber = :operationNumber',
+            expect.anything(),
+        );
     });
 });

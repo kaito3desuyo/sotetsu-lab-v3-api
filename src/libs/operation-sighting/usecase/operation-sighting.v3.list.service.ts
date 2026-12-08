@@ -149,6 +149,7 @@ export class OperationSightingV3ListService {
         includeInvalidated?: boolean;
         includeCarriedOver?: boolean;
         formationNumber?: string;
+        operationNumber?: string;
         include?: unknown;
         fields?: unknown;
     }): Promise<OperationSightingDetailsDto[] | Record<string, unknown>[]> {
@@ -168,6 +169,7 @@ export class OperationSightingV3ListService {
         includeInvalidated?: boolean;
         includeCarriedOver?: boolean;
         formationNumber?: string;
+        operationNumber?: string;
     }): Promise<OperationSightingDetailsDto[]> {
         const {
             start,
@@ -175,6 +177,7 @@ export class OperationSightingV3ListService {
             includeInvalidated = false,
             includeCarriedOver = false,
             formationNumber,
+            operationNumber,
         } = params;
 
         const direct =
@@ -183,6 +186,7 @@ export class OperationSightingV3ListService {
                 end,
                 includeInvalidated,
                 formationNumber,
+                operationNumber,
             });
         if (!includeCarriedOver) return direct;
 
@@ -262,13 +266,19 @@ export class OperationSightingV3ListService {
 
         // 同じ行程の中は受け持つ順（18K → 17K → 18K）、行程をまたぐときは目撃の順に並べる。
         // キーは [鉄道日の始まり + その編成がその行程で最初に目撃された秒, 枠の始まりの秒]
+        const operationNumberOf = (
+            o: OperationSightingDetailsDto,
+            day: string,
+        ): string | undefined =>
+            dayContext
+                .get(day)
+                ?.operations.find((p) => p.operationId === o.operationId)
+                ?.operationNumber;
         const orderOf = (o: OperationSightingDetailsDto): [number, number] => {
             const base = getBaseDate(dayjs(o.sightingTime));
             const day = base.format(format);
             const context = dayContext.get(day);
-            const operationNumber = context?.operations.find(
-                (p) => p.operationId === o.operationId,
-            )?.operationNumber;
+            const operationNumber = operationNumberOf(o, day);
             if (!context || !operationNumber) {
                 const time = dayjs(o.sightingTime).valueOf();
                 return [time, time];
@@ -280,13 +290,22 @@ export class OperationSightingV3ListService {
             );
             return [base.add(entered, 'second').valueOf(), start];
         };
-        // 直接の目撃は query で絞り済み。材料は全編成から組むので、写しはここで編成番号で絞る
-        const carriedOfFormation =
-            formationNumber === undefined
-                ? carried
-                : carried.filter(
-                      (o) => o.formation?.formationNumber === formationNumber,
-                  );
+        // 直接の目撃は query で絞り済み。材料は全編成・全運用から組むので、写しはここで絞る
+        // その日のダイヤが決まらず番号を引けない写しは、operationNumber を渡すと落ちる
+        const carriedOfFormation = carried
+            .filter(
+                (o) =>
+                    formationNumber === undefined ||
+                    o.formation?.formationNumber === formationNumber,
+            )
+            .filter(
+                (o) =>
+                    operationNumber === undefined ||
+                    operationNumberOf(
+                        o,
+                        getBaseDate(dayjs(o.sightingTime)).format(format),
+                    ) === operationNumber,
+            );
         return [...direct, ...carriedOfFormation]
             .map((o) => ({ o, order: orderOf(o) }))
             .sort(

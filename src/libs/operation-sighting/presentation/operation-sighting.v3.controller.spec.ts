@@ -519,6 +519,24 @@ describe('OperationSightingV3Controller（日付・期間・時刻・番号の�
             );
         });
 
+        it('operationNumber の query をそのまま service に渡す', async () => {
+            const res = await request(app.getHttpServer()).get(
+                '/from/2026-11-01/to/2026-11-30?operationNumber=70',
+            );
+            expect(res.status).toBe(200);
+            expect(service.findManyBySpecificPeriod).toHaveBeenCalledWith(
+                expect.objectContaining({ operationNumber: '70' }),
+            );
+        });
+
+        it('operationNumber が空なら 422 で service を呼ばない', async () => {
+            const res = await request(app.getHttpServer()).get(
+                '/from/2026-11-01/to/2026-11-30?operationNumber=',
+            );
+            expect(res.status).toBe(UNPROCESSABLE);
+            expect(service.findManyBySpecificPeriod).not.toHaveBeenCalled();
+        });
+
         it.each([
             ['/from/2026-11-01/to/2026-12-02'],
             ['/from/garbage/to/2026-11-14'],
