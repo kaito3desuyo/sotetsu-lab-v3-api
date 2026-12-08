@@ -277,7 +277,10 @@ describe('OperationSightingQuery - findManyBySpecificPeriod', () => {
             formationNumber: '10701',
         });
 
-        expect(currentQueryBuilder.leftJoinAndSelect).toHaveBeenCalledWith('sighting.formation', 'formation');
+        expect(currentQueryBuilder.leftJoinAndSelect).toHaveBeenCalledWith(
+            'sighting.formation',
+            'formation',
+        );
         expect(currentQueryBuilder.andWhere).toHaveBeenCalledWith('formation.formationNumber = :formationNumber', {
             formationNumber: '10701',
         });
@@ -302,7 +305,9 @@ describe('OperationSightingQuery - findManyBySpecificPeriod', () => {
     it('formationNumber が無ければ編成を join しない', async () => {
         await query.findManyBySpecificPeriod({ start: '2026-11-01', end: '2026-11-12' });
 
-        expect(currentQueryBuilder.leftJoinAndSelect).not.toHaveBeenCalledWith('sighting.formation', 'formation');
+        expect(
+            currentQueryBuilder.leftJoinAndSelect,
+        ).not.toHaveBeenCalledWith('sighting.formation', 'formation');
     });
 
     it('operationId があれば運用の id で絞り、編成と運用を 1 回ずつ選ぶ', async () => {
@@ -312,10 +317,13 @@ describe('OperationSightingQuery - findManyBySpecificPeriod', () => {
             operationId: 'op-1',
         });
 
-        expect(currentQueryBuilder.andWhere).toHaveBeenCalledWith('sighting.operationId = :operationId', {
-            operationId: 'op-1',
-        });
-        const joins = currentQueryBuilder.leftJoinAndSelect.mock.calls.map((c: unknown[]) => c[1]);
+        expect(currentQueryBuilder.andWhere).toHaveBeenCalledWith(
+            'sighting.operationId = :operationId',
+            { operationId: 'op-1' },
+        );
+        const joins = currentQueryBuilder.leftJoinAndSelect.mock.calls.map(
+            (c: unknown[]) => c[1],
+        );
         expect(joins.filter((a: unknown) => a === 'formation')).toHaveLength(1);
         expect(joins.filter((a: unknown) => a === 'operation')).toHaveLength(1);
     });
@@ -328,14 +336,22 @@ describe('OperationSightingQuery - findManyBySpecificPeriod', () => {
             operationId: 'op-1',
         });
 
-        const joins = currentQueryBuilder.leftJoinAndSelect.mock.calls.map((c: unknown[]) => c[1]);
+        const joins = currentQueryBuilder.leftJoinAndSelect.mock.calls.map(
+            (c: unknown[]) => c[1],
+        );
         expect(joins.filter((a: unknown) => a === 'formation')).toHaveLength(1);
         expect(joins.filter((a: unknown) => a === 'operation')).toHaveLength(1);
     });
 
     it('operationId が無ければ運用の id で絞らない', async () => {
-        await query.findManyBySpecificPeriod({ start: '2026-11-01', end: '2026-11-12' });
+        await query.findManyBySpecificPeriod({
+            start: '2026-11-01',
+            end: '2026-11-12',
+        });
 
-        expect(currentQueryBuilder.andWhere).not.toHaveBeenCalledWith('sighting.operationId = :operationId', expect.anything());
+        expect(currentQueryBuilder.andWhere).not.toHaveBeenCalledWith(
+            'sighting.operationId = :operationId',
+            expect.anything(),
+        );
     });
 });
