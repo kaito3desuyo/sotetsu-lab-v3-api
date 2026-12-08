@@ -291,6 +291,7 @@ export class OperationSightingV3ListService {
             return [base.add(entered, 'second').valueOf(), start];
         };
         // 直接の目撃は query で絞り済み。材料は全編成・全運用から組むので、写しはここで絞る
+        // その日のダイヤが決まらず番号を引けない写しは、operationNumber を渡すと落ちる
         const carriedOfFormation = carried
             .filter(
                 (o) =>

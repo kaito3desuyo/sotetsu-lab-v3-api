@@ -265,25 +265,14 @@ export class OperationSightingQuery {
 
         const dataSource = this.operationSightingRepository.manager.dataSource;
         const sightings = this.operationSightingRepository.metadata.tableName;
-        const invalidations = dataSource.getMetadata(
-            OperationSightingInvalidationModel,
-        ).tableName;
+        const invalidations = dataSource.getMetadata(OperationSightingInvalidationModel).tableName;
         const [joinTable, joinColumn, numberColumn] =
             keyColumn === 'operation.operationNumber'
-                ? [
-                      dataSource.getMetadata(OperationModel).tableName,
-                      'operation_id',
-                      'operation_number',
-                  ]
-                : [
-                      dataSource.getMetadata(FormationModel).tableName,
-                      'formation_id',
-                      'formation_number',
-                  ];
+                ? [dataSource.getMetadata(OperationModel).tableName, 'operation_id', 'operation_number']
+                : [dataSource.getMetadata(FormationModel).tableName, 'formation_id', 'formation_number'];
 
-        const rows: { id: string }[] =
-            await this.operationSightingRepository.query(
-                `SELECT latest.id
+        const rows: { id: string }[] = await this.operationSightingRepository.query(
+            `SELECT latest.id
                FROM unnest($1::text[]) AS k(key)
                CROSS JOIN LATERAL (
                    SELECT c.id
@@ -303,25 +292,20 @@ export class OperationSightingQuery {
                     ORDER BY c.sighting_time DESC, c.updated_at DESC
                     LIMIT 1
                ) latest`,
-                [keys, sightingTime.toISOString()],
-            );
+            [keys, sightingTime.toISOString()],
+        );
         if (rows.length === 0) return result;
 
         const models = await this.operationSightingRepository
             .createQueryBuilder('sighting')
             .leftJoinAndSelect('sighting.operation', 'operation')
             .leftJoinAndSelect('sighting.formation', 'formation')
-            .where('sighting.id IN (:...ids)', {
-                ids: rows.map((row) => row.id),
-            })
+            .where('sighting.id IN (:...ids)', { ids: rows.map((row) => row.id) })
             .getMany();
         for (const model of models) {
             const key = keyOf(model);
             if (key !== undefined && !result.has(key)) {
-                result.set(
-                    key,
-                    OperationSightingDtoBuilder.buildFromModel(model),
-                );
+                result.set(key, OperationSightingDtoBuilder.buildFromModel(model));
             }
         }
         return result;
