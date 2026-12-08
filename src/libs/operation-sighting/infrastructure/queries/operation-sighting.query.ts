@@ -24,12 +24,14 @@ export class OperationSightingQuery {
         end: string;
         includeInvalidated?: boolean;
         formationNumber?: string;
+        operationId?: string;
     }): Promise<OperationSightingDetailsDto[]> {
         const {
             start,
             end,
             includeInvalidated = false,
             formationNumber,
+            operationId,
         } = params;
 
         const format = 'YYYY-MM-DD';
@@ -55,13 +57,20 @@ export class OperationSightingQuery {
             })
             .orderBy('sighting.sightingTime', 'ASC');
 
-        if (formationNumber !== undefined) {
+        if (formationNumber !== undefined || operationId !== undefined) {
             qb = qb
-                .innerJoin('sighting.formation', 'formation')
-                .leftJoinAndSelect('sighting.operation', 'operation')
-                .andWhere('formation.formationNumber = :formationNumber', {
-                    formationNumber,
-                });
+                .leftJoinAndSelect('sighting.formation', 'formation')
+                .leftJoinAndSelect('sighting.operation', 'operation');
+        }
+        if (formationNumber !== undefined) {
+            qb = qb.andWhere('formation.formationNumber = :formationNumber', {
+                formationNumber,
+            });
+        }
+        if (operationId !== undefined) {
+            qb = qb.andWhere('sighting.operationId = :operationId', {
+                operationId,
+            });
         }
 
         if (!includeInvalidated) {

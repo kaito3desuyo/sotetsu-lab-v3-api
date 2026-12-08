@@ -36,6 +36,7 @@ import { OperationSightingV3TimeCrossSectionService } from '../usecase/operation
 import { OperationSightingIdParam } from '../usecase/params/operation-sighting-id.param.js';
 import { FormationNumbersTimeCrossSectionQuery } from '../usecase/params/formation-numbers-time-cross-section.query.js';
 import { OperationNumbersTimeCrossSectionQuery } from '../usecase/params/operation-numbers-time-cross-section.query.js';
+import { OperationSightingPeriodQuery } from '../usecase/params/operation-sighting-period.query.js';
 import { OperationSightingListParam } from '../usecase/params/operation-sighting-list.param.js';
 import { PeriodParam } from '../usecase/params/period.param.js';
 import { SearchTimeQuery } from '../usecase/params/search-time.query.js';
@@ -57,6 +58,7 @@ export class OperationSightingV3Controller {
         @Query('includeInvalidated') includeInvalidated?: boolean,
         @Query('includeCarriedOver') includeCarriedOver?: string,
         @Query('formationNumber') formationNumber?: string,
+        @Query() query?: OperationSightingPeriodQuery,
         @Query('include') include?: unknown,
         @Query('fields') fields?: unknown,
     ): Promise<OperationSightingDetailsDto[] | Record<string, unknown>[]> {
@@ -67,6 +69,7 @@ export class OperationSightingV3Controller {
                 includeInvalidated,
                 includeCarriedOver: includeCarriedOver === 'true',
                 formationNumber,
+                operationId: query?.operationId,
                 include,
                 fields,
             });

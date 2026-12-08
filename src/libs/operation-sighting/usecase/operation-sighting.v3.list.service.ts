@@ -149,6 +149,7 @@ export class OperationSightingV3ListService {
         includeInvalidated?: boolean;
         includeCarriedOver?: boolean;
         formationNumber?: string;
+        operationId?: string;
         include?: unknown;
         fields?: unknown;
     }): Promise<OperationSightingDetailsDto[] | Record<string, unknown>[]> {
@@ -168,6 +169,7 @@ export class OperationSightingV3ListService {
         includeInvalidated?: boolean;
         includeCarriedOver?: boolean;
         formationNumber?: string;
+        operationId?: string;
     }): Promise<OperationSightingDetailsDto[]> {
         const {
             start,
@@ -175,6 +177,7 @@ export class OperationSightingV3ListService {
             includeInvalidated = false,
             includeCarriedOver = false,
             formationNumber,
+            operationId,
         } = params;
 
         const direct =
@@ -183,6 +186,7 @@ export class OperationSightingV3ListService {
                 end,
                 includeInvalidated,
                 formationNumber,
+                operationId,
             });
         if (!includeCarriedOver) return direct;
 
@@ -280,13 +284,17 @@ export class OperationSightingV3ListService {
             );
             return [base.add(entered, 'second').valueOf(), start];
         };
-        // 直接の目撃は query で絞り済み。材料は全編成から組むので、写しはここで編成番号で絞る
-        const carriedOfFormation =
-            formationNumber === undefined
-                ? carried
-                : carried.filter(
-                      (o) => o.formation?.formationNumber === formationNumber,
-                  );
+        // 直接の目撃は query で絞り済み。材料は全編成・全運用から組むので、写しはここで絞る
+        const carriedOfFormation = carried
+            .filter(
+                (o) =>
+                    formationNumber === undefined ||
+                    o.formation?.formationNumber === formationNumber,
+            )
+            .filter(
+                (o) =>
+                    operationId === undefined || o.operationId === operationId,
+            );
         return [...direct, ...carriedOfFormation]
             .map((o) => ({ o, order: orderOf(o) }))
             .sort(
