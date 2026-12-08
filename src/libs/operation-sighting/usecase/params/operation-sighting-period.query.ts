@@ -1,8 +1,9 @@
-import { IsOptional, IsUUID } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
 
-/** 期間の目撃の `?operationId=`。運用の id（uuid）で絞る */
+/** 期間の目撃の `?operationNumber=`。運用番号（70 など）で絞る */
 export class OperationSightingPeriodQuery {
     @IsOptional()
-    @IsUUID()
-    operationId?: string;
+    @IsString()
+    @IsNotEmpty()
+    operationNumber?: string;
 }

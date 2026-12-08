@@ -69,7 +69,7 @@ export class OperationSightingV3Controller {
                 includeInvalidated,
                 includeCarriedOver: includeCarriedOver === 'true',
                 formationNumber,
-                operationId: query?.operationId,
+                operationNumber: query?.operationNumber,
                 include,
                 fields,
             });

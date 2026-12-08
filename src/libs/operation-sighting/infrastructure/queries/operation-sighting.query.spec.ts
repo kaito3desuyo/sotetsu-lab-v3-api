@@ -310,16 +310,16 @@ describe('OperationSightingQuery - findManyBySpecificPeriod', () => {
         ).not.toHaveBeenCalledWith('sighting.formation', 'formation');
     });
 
-    it('operationId があれば運用の id で絞り、編成と運用を 1 回ずつ選ぶ', async () => {
+    it('operationNumber があれば運用番号で絞り、編成と運用を 1 回ずつ選ぶ', async () => {
         await query.findManyBySpecificPeriod({
             start: '2026-11-01',
             end: '2026-11-12',
-            operationId: 'op-1',
+            operationNumber: '70',
         });
 
         expect(currentQueryBuilder.andWhere).toHaveBeenCalledWith(
-            'sighting.operationId = :operationId',
-            { operationId: 'op-1' },
+            'operation.operationNumber = :operationNumber',
+            { operationNumber: '70' },
         );
         const joins = currentQueryBuilder.leftJoinAndSelect.mock.calls.map(
             (c: unknown[]) => c[1],
@@ -328,12 +328,12 @@ describe('OperationSightingQuery - findManyBySpecificPeriod', () => {
         expect(joins.filter((a: unknown) => a === 'operation')).toHaveLength(1);
     });
 
-    it('formationNumber と operationId の両方でも編成と運用の join は 1 回ずつ', async () => {
+    it('formationNumber と operationNumber の両方でも編成と運用の join は 1 回ずつ', async () => {
         await query.findManyBySpecificPeriod({
             start: '2026-11-01',
             end: '2026-11-12',
             formationNumber: '10701',
-            operationId: 'op-1',
+            operationNumber: '70',
         });
 
         const joins = currentQueryBuilder.leftJoinAndSelect.mock.calls.map(
@@ -343,14 +343,14 @@ describe('OperationSightingQuery - findManyBySpecificPeriod', () => {
         expect(joins.filter((a: unknown) => a === 'operation')).toHaveLength(1);
     });
 
-    it('operationId が無ければ運用の id で絞らない', async () => {
+    it('operationNumber が無ければ運用番号で絞らない', async () => {
         await query.findManyBySpecificPeriod({
             start: '2026-11-01',
             end: '2026-11-12',
         });
 
         expect(currentQueryBuilder.andWhere).not.toHaveBeenCalledWith(
-            'sighting.operationId = :operationId',
+            'operation.operationNumber = :operationNumber',
             expect.anything(),
         );
     });

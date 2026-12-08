@@ -133,7 +133,7 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
         ]);
     });
 
-    describe('operationId', () => {
+    describe('operationNumber', () => {
         const range = {
             start: '2026-10-12',
             end: '2026-10-12',
@@ -156,20 +156,20 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
             ]);
         });
 
-        it('operationId を渡すと、その運用の直接の目撃だけを取りに行く', async () => {
+        it('operationNumber を渡すと、その運用の直接の目撃だけを取りに行く', async () => {
             mockOperationSightingQuery.findManyBySpecificPeriod.mockResolvedValue(
                 [a],
             );
             const result = (await service.findManyBySpecificPeriod({
                 start: '2026-10-12',
                 end: '2026-10-12',
-                operationId: 'op-11K',
+                operationNumber: '11K',
             })) as { id: string }[];
 
             expect(
                 mockOperationSightingQuery.findManyBySpecificPeriod,
             ).toHaveBeenCalledWith(
-                expect.objectContaining({ operationId: 'op-11K' }),
+                expect.objectContaining({ operationNumber: '11K' }),
             );
             expect(result.map((o) => o.id)).toEqual(['a']);
         });
@@ -183,17 +183,17 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
             );
             const result = (await service.findManyBySpecificPeriod({
                 ...range,
-                operationId: 'op-12K',
+                operationNumber: '12K',
             })) as { id: string }[];
 
             expect(result.map((o) => o.id)).toEqual(['a#12K']);
             expect(
                 mockOperationSightingQuery.findManyBySightingTimeRange.mock
                     .calls[0][0],
-            ).not.toHaveProperty('operationId');
+            ).not.toHaveProperty('operationNumber');
         });
 
-        it('formationNumber と operationId を両方渡すと、両方で絞る', async () => {
+        it('formationNumber と operationNumber を両方渡すと、両方で絞る', async () => {
             mockOperationSightingQuery.findManyBySpecificPeriod.mockResolvedValue(
                 [],
             );
@@ -203,13 +203,13 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
             const result = (await service.findManyBySpecificPeriod({
                 ...range,
                 formationNumber: '10701',
-                operationId: 'op-12K',
+                operationNumber: '12K',
             })) as { id: string }[];
 
             expect(result.map((o) => o.id)).toEqual(['a#12K']);
         });
 
-        it('無い運用の id なら空の配列', async () => {
+        it('無い運用番号なら空の配列', async () => {
             mockOperationSightingQuery.findManyBySpecificPeriod.mockResolvedValue(
                 [],
             );
@@ -219,7 +219,7 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
             expect(
                 await service.findManyBySpecificPeriod({
                     ...range,
-                    operationId: 'op-none',
+                    operationNumber: '99Z',
                 }),
             ).toEqual([]);
         });

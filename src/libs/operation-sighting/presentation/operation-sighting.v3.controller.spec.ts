@@ -519,21 +519,19 @@ describe('OperationSightingV3Controller（日付・期間・時刻・番号の�
             );
         });
 
-        it('operationId の query をそのまま service に渡す', async () => {
+        it('operationNumber の query をそのまま service に渡す', async () => {
             const res = await request(app.getHttpServer()).get(
-                '/from/2026-11-01/to/2026-11-30?operationId=3f1c2a9e-0000-4000-8000-000000000001',
+                '/from/2026-11-01/to/2026-11-30?operationNumber=70',
             );
             expect(res.status).toBe(200);
             expect(service.findManyBySpecificPeriod).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    operationId: '3f1c2a9e-0000-4000-8000-000000000001',
-                }),
+                expect.objectContaining({ operationNumber: '70' }),
             );
         });
 
-        it('operationId が uuid でなければ 422 で service を呼ばない', async () => {
+        it('operationNumber が空なら 422 で service を呼ばない', async () => {
             const res = await request(app.getHttpServer()).get(
-                '/from/2026-11-01/to/2026-11-30?operationId=70',
+                '/from/2026-11-01/to/2026-11-30?operationNumber=',
             );
             expect(res.status).toBe(UNPROCESSABLE);
             expect(service.findManyBySpecificPeriod).not.toHaveBeenCalled();
