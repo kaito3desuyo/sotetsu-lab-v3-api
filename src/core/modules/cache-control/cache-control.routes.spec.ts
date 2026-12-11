@@ -40,6 +40,7 @@ const TABLE: [AnyController, string, string][] = [
     [CalendarV3Controller, 'findOne', MASTER],
     // B 日付つきマスタ
     [CalendarV3Controller, 'findOneBySpecificDate', MASTER],
+    [CalendarV3Controller, 'findManyActiveBySpecificDate', MASTER],
     [CalendarDateV3Controller, 'findMany', MASTER],
     [FormationV3Controller, 'findManyBySpecificDate', MASTER],
     [FormationV3Controller, 'findManyBySpecificPeriod', MASTER],
@@ -92,8 +93,8 @@ const read = (controller: AnyController, method: string) =>
     );
 
 describe('v3 GET の Cache-Control', () => {
-    it('表は 31 本', () => {
-        expect(TABLE).toHaveLength(31);
+    it('表は 32 本', () => {
+        expect(TABLE).toHaveLength(32);
     });
 
     it.each(TABLE.map(([c, m, v]) => [`${c.name}.${m}`, c, m, v] as const))(

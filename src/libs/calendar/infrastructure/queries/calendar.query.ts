@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import dayjs from 'dayjs';
 import { getDayOfWeek } from '../../../../core/utils/day-of-week.js';
-import { Repository } from 'typeorm';
+import { Repository, type SelectQueryBuilder } from 'typeorm';
 import { CalendarDetailsDto } from '../../usecase/dtos/calendar-details.dto.js';
 import {
     CalendarDtoBuilder,
@@ -10,7 +10,17 @@ import {
 } from '../builders/calendar.dto.builder.js';
 import { CalendarDateModel } from '../models/calendar-date.model.js';
 import { CalendarModel } from '../models/calendar.model.js';
-import { resolveCalendarIdBySpecificDate } from './resolve-calendar-id-by-specific-date.js';
+import { CalendarParentModel } from '../models/calendar-parent.model.js';
+import { CalendarSpecialSettingModel } from '../models/calendar-special-setting.model.js';
+import { ActiveCalendarDto } from '../../usecase/dtos/active-calendar.dto.js';
+import {
+    resolveCalendarKind,
+    type CalendarKind,
+} from '../../domain/calendar-kind.js';
+import {
+    resolveActiveCalendarIds,
+    resolveCalendarIdBySpecificDate,
+} from './resolve-calendar-id-by-specific-date.js';
 
 @Injectable()
 export class CalendarQuery {
@@ -19,6 +29,10 @@ export class CalendarQuery {
         private readonly calendarRepository: Repository<CalendarModel>,
         @InjectRepository(CalendarDateModel)
         private readonly calendarDateRepository: Repository<CalendarDateModel>,
+        @InjectRepository(CalendarParentModel)
+        private readonly calendarParentRepository: Repository<CalendarParentModel>,
+        @InjectRepository(CalendarSpecialSettingModel)
+        private readonly calendarSpecialSettingRepository: Repository<CalendarSpecialSettingModel>,
     ) {}
 
     async findOneById(params: {
@@ -48,11 +62,15 @@ export class CalendarQuery {
             .createQueryBuilder('calendar')
             .select('calendar')
             .innerJoin('calendar.service', 'service')
+            .where((qb) => this.notExistsSubQuery(qb, CalendarParentModel))
+            .andWhere((qb) =>
+                this.notExistsSubQuery(qb, CalendarSpecialSettingModel),
+            )
             .orderBy('calendar.startDate', 'ASC')
             .addOrderBy('calendar.monday', 'DESC');
 
         if (serviceName) {
-            qb = qb.where('service.service_name = :serviceName', {
+            qb = qb.andWhere('service.service_name = :serviceName', {
                 serviceName,
             });
         }
@@ -70,36 +88,16 @@ export class CalendarQuery {
         const dateInstance = dayjs(date, format);
         const dateString = dateInstance.format(format);
 
-        // 曜日規則の判定に必要な期間内の全カレンダーを候補として取得する。
-        // （calendar_dates による type1 追加は曜日規則に関わらず候補になり得るため、
-        //   従来のように曜日条件で SQL 側に絞り込まない）
-        const candidates = await this.calendarRepository
-            .createQueryBuilder('calendar')
-            .select('calendar')
-            .where(
-                '(calendar.start_date <= :date OR calendar.start_date IS NULL)',
-                { date: dateString },
-            )
-            .andWhere(
-                '(calendar.end_date >= :date OR calendar.end_date IS NULL)',
-                { date: dateString },
-            )
-            .getMany();
-
-        if (candidates.length === 0) {
+        const fetched = await this.fetchCandidatesAndExceptions({
+            dateString,
+            regularOnly: true,
+        });
+        if (!fetched) {
             return undefined;
         }
+        const { candidates, exceptionModels } = fetched;
 
         const dayOfWeekMatches = this.buildDayOfWeekMatcher(dateString, format);
-
-        const exceptionModels = await this.calendarDateRepository
-            .createQueryBuilder('calendarDate')
-            .select('calendarDate')
-            .where('calendarDate.date = :date', { date: dateString })
-            .andWhere('calendarDate.calendar_id IN (:...calendarIds)', {
-                calendarIds: candidates.map((candidate) => candidate.id),
-            })
-            .getMany();
 
         const resolvedCalendarId = resolveCalendarIdBySpecificDate({
             candidates: candidates.map((candidate) => ({
@@ -113,10 +111,172 @@ export class CalendarQuery {
         });
 
         const result = resolvedCalendarId
-            ? candidates.find((candidate) => candidate.id === resolvedCalendarId)
+            ? candidates.find(
+                  (candidate) => candidate.id === resolvedCalendarId,
+              )
             : undefined;
 
         return result ? CalendarDtoBuilder.buildFromModel(result) : undefined;
+    }
+
+    /** その日に有効なカレンダーを種類つきで全部返す（regular → special → cancellable） */
+    async findManyActiveBySpecificDate(params: {
+        date: string;
+    }): Promise<ActiveCalendarDto[]> {
+        const format = 'YYYY-MM-DD';
+        const dateString = dayjs(params.date, format).format(format);
+
+        const fetched = await this.fetchCandidatesAndExceptions({
+            dateString,
+            regularOnly: false,
+        });
+        if (!fetched) {
+            return [];
+        }
+        const { candidates, exceptionModels } = fetched;
+
+        const dayOfWeekMatches = this.buildDayOfWeekMatcher(dateString, format);
+        const activeIds = resolveActiveCalendarIds({
+            candidates: candidates.map((candidate) => ({
+                id: candidate.id,
+                dayOfWeekMatches: dayOfWeekMatches(candidate),
+            })),
+            exceptions: exceptionModels.map((exception) => ({
+                calendarId: exception.calendarId,
+                exceptionType: exception.exceptionType,
+            })),
+        });
+        if (activeIds.length === 0) {
+            return [];
+        }
+
+        const [parents, settings] = await Promise.all([
+            this.calendarParentRepository
+                .createQueryBuilder('parent')
+                .select('parent')
+                .where('parent.calendar_id IN (:...ids)', { ids: activeIds })
+                .getMany(),
+            this.calendarSpecialSettingRepository
+                .createQueryBuilder('setting')
+                .select('setting')
+                .where('setting.calendar_id IN (:...ids)', { ids: activeIds })
+                .getMany(),
+        ]);
+
+        const parentsById = new Map<string, string[]>();
+        for (const parent of parents) {
+            const list = parentsById.get(parent.calendarId) ?? [];
+            list.push(parent.parentCalendarId);
+            parentsById.set(parent.calendarId, list);
+        }
+        const settingById = new Map(
+            settings.map((setting) => [setting.calendarId, setting]),
+        );
+
+        const order: Record<CalendarKind, number> = {
+            regular: 0,
+            special: 1,
+            cancellable: 2,
+        };
+        const candidateById = new Map(
+            candidates.map((candidate) => [candidate.id, candidate]),
+        );
+
+        const dtos: ActiveCalendarDto[] = [];
+        for (const id of activeIds) {
+            const model = candidateById.get(id);
+            if (!model) {
+                continue;
+            }
+            const parentCalendarIds = [...(parentsById.get(id) ?? [])].sort();
+            const setting = settingById.get(id);
+            const dto: ActiveCalendarDto = Object.assign(
+                CalendarDtoBuilder.buildFromModel(model),
+                {
+                    kind: resolveCalendarKind({
+                        hasSpecialSetting: setting !== undefined,
+                        parentCount: parentCalendarIds.length,
+                    }),
+                    parentCalendarIds,
+                    operationMode: setting?.operationMode ?? null,
+                },
+            );
+            dtos.push(dto);
+        }
+
+        // Array.prototype.sort は安定なので、同じ種類の中は候補の順のまま
+        return dtos.sort((a, b) => order[a.kind] - order[b.kind]);
+    }
+
+    /**
+     * 期間内の候補カレンダーと、その日の calendar_dates を取る。
+     * 候補が無ければ null（例外テーブルへは問い合わせない）。
+     */
+    private async fetchCandidatesAndExceptions(params: {
+        dateString: string;
+        regularOnly: boolean;
+    }): Promise<{
+        candidates: CalendarModel[];
+        exceptionModels: CalendarDateModel[];
+    } | null> {
+        const { dateString, regularOnly } = params;
+
+        // 曜日規則の判定に必要な期間内の全カレンダーを候補として取得する。
+        // （calendar_dates による type1 追加は曜日規則に関わらず候補になり得るため、
+        //   従来のように曜日条件で SQL 側に絞り込まない）
+        let candidateQb = this.calendarRepository
+            .createQueryBuilder('calendar')
+            .select('calendar')
+            .where(
+                '(calendar.start_date <= :date OR calendar.start_date IS NULL)',
+                { date: dateString },
+            )
+            .andWhere(
+                '(calendar.end_date >= :date OR calendar.end_date IS NULL)',
+                { date: dateString },
+            );
+        if (regularOnly) {
+            candidateQb = candidateQb
+                .andWhere((qb) =>
+                    this.notExistsSubQuery(qb, CalendarParentModel),
+                )
+                .andWhere((qb) =>
+                    this.notExistsSubQuery(qb, CalendarSpecialSettingModel),
+                );
+        }
+        const candidates = await candidateQb
+            .orderBy('calendar.startDate', 'ASC')
+            .addOrderBy('calendar.id', 'ASC')
+            .getMany();
+
+        if (candidates.length === 0) {
+            return null;
+        }
+
+        const exceptionModels = await this.calendarDateRepository
+            .createQueryBuilder('calendarDate')
+            .select('calendarDate')
+            .where('calendarDate.date = :date', { date: dateString })
+            .andWhere('calendarDate.calendar_id IN (:...calendarIds)', {
+                calendarIds: candidates.map((candidate) => candidate.id),
+            })
+            .getMany();
+
+        return { candidates, exceptionModels };
+    }
+
+    /** calendar.id を calendar_id に持つ行が無い、という NOT EXISTS 条件 */
+    private notExistsSubQuery(
+        qb: SelectQueryBuilder<CalendarModel>,
+        target: typeof CalendarParentModel | typeof CalendarSpecialSettingModel,
+    ): string {
+        const sub = qb
+            .subQuery()
+            .select('1')
+            .from(target, 'sub')
+            .where('sub.calendar_id = calendar.id')
+            .getQuery();
+        return `NOT EXISTS ${sub}`;
     }
 
     /**
@@ -135,6 +295,7 @@ export class CalendarQuery {
     ): (calendar: CalendarModel) => boolean {
         const dayOfWeek = getDayOfWeek(dateString, format);
         return (calendar) =>
-            (calendar as unknown as Record<string, boolean>)[dayOfWeek] === true;
+            (calendar as unknown as Record<string, boolean>)[dayOfWeek] ===
+            true;
     }
 }

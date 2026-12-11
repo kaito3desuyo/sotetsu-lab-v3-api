@@ -3,6 +3,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { CalendarDateModel } from '../models/calendar-date.model.js';
 import { CalendarModel } from '../models/calendar.model.js';
+import { CalendarParentModel } from '../models/calendar-parent.model.js';
+import { CalendarSpecialSettingModel } from '../models/calendar-special-setting.model.js';
 import { CalendarQuery } from './calendar.query.js';
 
 type AnyMock = MockedFunction<(...args: any[]) => any>;
@@ -12,11 +14,21 @@ function buildQueryBuilderMock(getManyResult: AnyMock) {
         select: vi.fn(),
         where: vi.fn(),
         andWhere: vi.fn(),
+        orderBy: vi.fn(),
+        addOrderBy: vi.fn(),
+        subQuery: vi.fn(),
+        from: vi.fn(),
+        getQuery: vi.fn(),
         getMany: getManyResult,
     };
     qb.select.mockReturnValue(qb);
     qb.where.mockReturnValue(qb);
     qb.andWhere.mockReturnValue(qb);
+    qb.orderBy.mockReturnValue(qb);
+    qb.addOrderBy.mockReturnValue(qb);
+    qb.subQuery.mockReturnValue(qb);
+    qb.from.mockReturnValue(qb);
+    qb.getQuery.mockReturnValue('(SUB)');
     return qb;
 }
 
@@ -59,6 +71,10 @@ describe('CalendarQuery - findOneBySpecificDate', () => {
     let calendarDateGetMany: AnyMock;
     let calendarCreateQueryBuilder: AnyMock;
     let calendarDateCreateQueryBuilder: AnyMock;
+    let parentGetMany: AnyMock;
+    let settingGetMany: AnyMock;
+    let parentCreateQueryBuilder: AnyMock;
+    let settingCreateQueryBuilder: AnyMock;
     let query: CalendarQuery;
 
     beforeEach(async () => {
@@ -69,7 +85,9 @@ describe('CalendarQuery - findOneBySpecificDate', () => {
             .mockImplementation(() => buildQueryBuilderMock(calendarGetMany));
         calendarDateCreateQueryBuilder = vi
             .fn()
-            .mockImplementation(() => buildQueryBuilderMock(calendarDateGetMany));
+            .mockImplementation(() =>
+                buildQueryBuilderMock(calendarDateGetMany),
+            );
 
         const mockCalendarRepository = {
             createQueryBuilder: calendarCreateQueryBuilder,
@@ -77,6 +95,14 @@ describe('CalendarQuery - findOneBySpecificDate', () => {
         const mockCalendarDateRepository = {
             createQueryBuilder: calendarDateCreateQueryBuilder,
         };
+        parentGetMany = vi.fn().mockResolvedValue([]);
+        settingGetMany = vi.fn().mockResolvedValue([]);
+        parentCreateQueryBuilder = vi
+            .fn()
+            .mockImplementation(() => buildQueryBuilderMock(parentGetMany));
+        settingCreateQueryBuilder = vi
+            .fn()
+            .mockImplementation(() => buildQueryBuilderMock(settingGetMany));
 
         const module: TestingModule = await Test.createTestingModule({
             providers: [
@@ -88,6 +114,18 @@ describe('CalendarQuery - findOneBySpecificDate', () => {
                 {
                     provide: getRepositoryToken(CalendarDateModel),
                     useValue: mockCalendarDateRepository,
+                },
+                {
+                    provide: getRepositoryToken(CalendarParentModel),
+                    useValue: {
+                        createQueryBuilder: parentCreateQueryBuilder,
+                    },
+                },
+                {
+                    provide: getRepositoryToken(CalendarSpecialSettingModel),
+                    useValue: {
+                        createQueryBuilder: settingCreateQueryBuilder,
+                    },
                 },
             ],
         }).compile();
@@ -165,5 +203,130 @@ describe('CalendarQuery - findOneBySpecificDate', () => {
         await query.findOneBySpecificDate({ date: '2027-07-19' });
 
         expect(calendarDateCreateQueryBuilder).not.toHaveBeenCalled();
+    });
+
+    /** qb の where / andWhere に渡された関数を実行し、NOT EXISTS の文字列を集める */
+    function collectNotExists(qb: Record<string, AnyMock>): string[] {
+        return [...qb.where.mock.calls, ...qb.andWhere.mock.calls]
+            .map(([arg]) => arg)
+            .filter((arg) => typeof arg === 'function')
+            .map((fn) => fn(qb) as string)
+            .filter((text) => text.startsWith('NOT EXISTS'));
+    }
+
+    it('findOneBySpecificDate は候補を定期だけにする NOT EXISTS を 2 つ渡す', async () => {
+        calendarGetMany.mockResolvedValue([]);
+        await query.findOneBySpecificDate({ date: '2027-07-19' });
+
+        const qb = calendarCreateQueryBuilder.mock.results[0].value;
+        expect(collectNotExists(qb)).toHaveLength(2);
+        expect(qb.from).toHaveBeenCalledWith(CalendarParentModel, 'sub');
+        expect(qb.from).toHaveBeenCalledWith(
+            CalendarSpecialSettingModel,
+            'sub',
+        );
+        expect(qb.where).toHaveBeenCalledWith('sub.calendar_id = calendar.id');
+    });
+
+    it('候補の取得は開始日・id の順で並べる', async () => {
+        calendarGetMany.mockResolvedValue([]);
+        await query.findManyActiveBySpecificDate({ date: '2027-07-19' });
+
+        const qb = calendarCreateQueryBuilder.mock.results[0].value;
+        expect(qb.orderBy).toHaveBeenCalledWith('calendar.startDate', 'ASC');
+        expect(qb.addOrderBy).toHaveBeenCalledWith('calendar.id', 'ASC');
+    });
+
+    it('findManyByServiceName は NOT EXISTS を 2 つ渡す', async () => {
+        calendarGetMany.mockResolvedValue([]);
+        const qb = buildQueryBuilderMock(calendarGetMany);
+        for (const name of ['innerJoin', 'orderBy', 'addOrderBy']) {
+            qb[name] = vi.fn().mockReturnValue(qb);
+        }
+        calendarCreateQueryBuilder.mockImplementation(() => qb);
+
+        await query.findManyByServiceName({ serviceName: 'sotetsu' });
+
+        expect(collectNotExists(qb)).toHaveLength(2);
+        expect(qb.where).toHaveBeenCalledWith('sub.calendar_id = calendar.id');
+    });
+
+    describe('findManyActiveBySpecificDate', () => {
+        const date = '2027-07-18'; // Sunday
+
+        function buildSpecial(id: string): Partial<CalendarModel> {
+            return {
+                ...buildHolidayCalendar(id),
+                sunday: false,
+                calendarName: '臨時',
+            };
+        }
+
+        it('定期・臨時を種類つきで返し、運休日つきは除く', async () => {
+            const holiday = buildHolidayCalendar('holiday');
+            const weekday = buildWeekdayCalendar('weekday');
+            const special = buildSpecial('special');
+            const cancellable = buildHolidayCalendar('cancellable');
+            calendarGetMany.mockResolvedValue([
+                cancellable,
+                special,
+                holiday,
+                weekday,
+            ]);
+            calendarDateGetMany.mockResolvedValue([
+                { calendarId: 'special', date, exceptionType: 1 },
+                { calendarId: 'cancellable', date, exceptionType: 2 },
+            ]);
+            parentGetMany.mockResolvedValue([
+                { calendarId: 'special', parentCalendarId: 'weekday' },
+                { calendarId: 'special', parentCalendarId: 'holiday' },
+                { calendarId: 'cancellable', parentCalendarId: 'holiday' },
+            ]);
+            settingGetMany.mockResolvedValue([
+                { calendarId: 'special', operationMode: 'append' },
+            ]);
+
+            const result = await query.findManyActiveBySpecificDate({ date });
+
+            expect(result).toEqual([
+                expect.objectContaining({
+                    id: 'holiday',
+                    kind: 'regular',
+                    parentCalendarIds: [],
+                    operationMode: null,
+                }),
+                expect.objectContaining({
+                    id: 'special',
+                    kind: 'special',
+                    parentCalendarIds: ['holiday', 'weekday'],
+                    operationMode: 'append',
+                }),
+            ]);
+        });
+
+        it('期間の外の type1 だけを持つ臨時は返らない', async () => {
+            calendarGetMany.mockResolvedValue([
+                buildHolidayCalendar('holiday'),
+            ]);
+            calendarDateGetMany.mockResolvedValue([
+                { calendarId: 'special', date, exceptionType: 1 },
+            ]);
+
+            const result = await query.findManyActiveBySpecificDate({ date });
+
+            expect(result.map((r) => r.id)).toEqual(['holiday']);
+        });
+
+        it('有効な id が無ければ子表を問い合わせず空を返す', async () => {
+            calendarGetMany.mockResolvedValue([
+                buildWeekdayCalendar('weekday'),
+            ]);
+
+            const result = await query.findManyActiveBySpecificDate({ date });
+
+            expect(result).toEqual([]);
+            expect(parentCreateQueryBuilder).not.toHaveBeenCalled();
+            expect(settingCreateQueryBuilder).not.toHaveBeenCalled();
+        });
     });
 });
