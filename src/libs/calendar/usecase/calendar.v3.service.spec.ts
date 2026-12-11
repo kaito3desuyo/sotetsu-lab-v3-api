@@ -15,6 +15,7 @@ describe('CalendarV3Service - fields', () => {
         findManyByServiceName: vi.fn(),
         findOneById: vi.fn(),
         findOneBySpecificDate: vi.fn(),
+        findManyActiveBySpecificDate: vi.fn(),
     };
     const service = new CalendarV3Service(query as unknown as CalendarQuery);
 
@@ -88,6 +89,17 @@ describe('CalendarV3Service - fields', () => {
         ).resolves.toBeUndefined();
         expect(query.findOneBySpecificDate).toHaveBeenLastCalledWith({
             date: '2026-10-25',
+        });
+    });
+
+    it('その日に有効な一覧: query の結果をそのまま返す', async () => {
+        const active = [{ ...calendar, kind: 'regular' }];
+        query.findManyActiveBySpecificDate.mockResolvedValue(active);
+        await expect(
+            service.findManyActiveBySpecificDate({ date: '2027-03-20' }),
+        ).resolves.toBe(active);
+        expect(query.findManyActiveBySpecificDate).toHaveBeenCalledWith({
+            date: '2027-03-20',
         });
     });
 });

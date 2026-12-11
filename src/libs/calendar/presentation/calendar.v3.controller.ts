@@ -4,9 +4,11 @@ import { CACHE_CONTROL } from '../../../core/modules/cache-control/cache-control
 import { CacheControl } from '../../../core/modules/cache-control/cache-control.decorator.js';
 import { RBACGuard } from '../../../core/modules/rbac/rbac.guard.js';
 import { CalendarV3Service } from '../usecase/calendar.v3.service.js';
+import { ActiveCalendarDto } from '../usecase/dtos/active-calendar.dto.js';
 import { CalendarDetailsDto } from '../usecase/dtos/calendar-details.dto.js';
 import { CalendarIdParam } from '../usecase/params/calendar-id.param.js';
 import { DateParam } from '../usecase/params/date.param.js';
+import { DateQuery } from '../usecase/params/date.query.js';
 
 @Controller()
 @UseGuards(AuthGuard, RBACGuard)
@@ -45,6 +47,17 @@ export class CalendarV3Controller {
         });
 
         return result;
+    }
+
+    /** その日に有効なカレンダー（通常・臨時）の一覧。`fields` は受けない */
+    @Get('/active')
+    @CacheControl(CACHE_CONTROL.MASTER)
+    async findManyActiveBySpecificDate(
+        @Query() query: DateQuery,
+    ): Promise<ActiveCalendarDto[]> {
+        return this.calendarV3Service.findManyActiveBySpecificDate({
+            date: query.date,
+        });
     }
 
     /** `fields` で返す列を選べる（docs/adr/0010-v3-include-and-fields.md） */
