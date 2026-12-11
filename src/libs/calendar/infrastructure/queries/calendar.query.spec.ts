@@ -14,6 +14,8 @@ function buildQueryBuilderMock(getManyResult: AnyMock) {
         select: vi.fn(),
         where: vi.fn(),
         andWhere: vi.fn(),
+        orderBy: vi.fn(),
+        addOrderBy: vi.fn(),
         subQuery: vi.fn(),
         from: vi.fn(),
         getQuery: vi.fn(),
@@ -22,6 +24,8 @@ function buildQueryBuilderMock(getManyResult: AnyMock) {
     qb.select.mockReturnValue(qb);
     qb.where.mockReturnValue(qb);
     qb.andWhere.mockReturnValue(qb);
+    qb.orderBy.mockReturnValue(qb);
+    qb.addOrderBy.mockReturnValue(qb);
     qb.subQuery.mockReturnValue(qb);
     qb.from.mockReturnValue(qb);
     qb.getQuery.mockReturnValue('(SUB)');
@@ -221,6 +225,16 @@ describe('CalendarQuery - findOneBySpecificDate', () => {
             CalendarSpecialSettingModel,
             'sub',
         );
+        expect(qb.where).toHaveBeenCalledWith('sub.calendar_id = calendar.id');
+    });
+
+    it('候補の取得は開始日・id の順で並べる', async () => {
+        calendarGetMany.mockResolvedValue([]);
+        await query.findManyActiveBySpecificDate({ date: '2027-07-19' });
+
+        const qb = calendarCreateQueryBuilder.mock.results[0].value;
+        expect(qb.orderBy).toHaveBeenCalledWith('calendar.startDate', 'ASC');
+        expect(qb.addOrderBy).toHaveBeenCalledWith('calendar.id', 'ASC');
     });
 
     it('findManyByServiceName は NOT EXISTS を 2 つ渡す', async () => {
@@ -234,6 +248,7 @@ describe('CalendarQuery - findOneBySpecificDate', () => {
         await query.findManyByServiceName({ serviceName: 'sotetsu' });
 
         expect(collectNotExists(qb)).toHaveLength(2);
+        expect(qb.where).toHaveBeenCalledWith('sub.calendar_id = calendar.id');
     });
 
     describe('findManyActiveBySpecificDate', () => {

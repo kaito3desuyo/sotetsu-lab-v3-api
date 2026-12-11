@@ -49,7 +49,7 @@ export class CalendarV3Controller {
         return result;
     }
 
-    /** その日に有効なカレンダー（通常・臨時）の一覧。`fields` は受けない */
+    /** その日に有効なカレンダー（定期・臨時・運休日つき）の一覧。`fields` は受けない */
     @Get('/active')
     @CacheControl(CACHE_CONTROL.MASTER)
     async findManyActiveBySpecificDate(

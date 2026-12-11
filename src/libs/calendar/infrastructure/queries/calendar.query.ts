@@ -190,7 +190,7 @@ export class CalendarQuery {
             }
             const parentCalendarIds = [...(parentsById.get(id) ?? [])].sort();
             const setting = settingById.get(id);
-            const dto = Object.assign(
+            const dto: ActiveCalendarDto = Object.assign(
                 CalendarDtoBuilder.buildFromModel(model),
                 {
                     kind: resolveCalendarKind({
@@ -200,7 +200,7 @@ export class CalendarQuery {
                     parentCalendarIds,
                     operationMode: setting?.operationMode ?? null,
                 },
-            ) as ActiveCalendarDto;
+            );
             dtos.push(dto);
         }
 
@@ -244,7 +244,10 @@ export class CalendarQuery {
                     this.notExistsSubQuery(qb, CalendarSpecialSettingModel),
                 );
         }
-        const candidates = await candidateQb.getMany();
+        const candidates = await candidateQb
+            .orderBy('calendar.startDate', 'ASC')
+            .addOrderBy('calendar.id', 'ASC')
+            .getMany();
 
         if (candidates.length === 0) {
             return null;
