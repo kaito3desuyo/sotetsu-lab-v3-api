@@ -1,7 +1,7 @@
 # ADR-0024: カレンダーの種類をサブテーブルで持つ
 
 - **日時**: 2026-12-12
-- **Agent**: Claude Sonnet 5.5
+- **Agent**: Claude Opus 5.5（実装は Claude Sonnet 5.5）
 - **ステータス**: 採用済み
 - **ブランチ**: feat/special-timetables
 - **設計**: docs/superpowers/specs/2026-12-11-special-timetables-design.md（2.1）

@@ -45,7 +45,7 @@
 2. 期間（start_date〜end_date）の外にある type1 → 今と同じく有効にしない（Task 2）
 3. `GET /v3/calendars`（一覧）に臨時・運休日つきが混ざる → 既定では定期だけを返す（Task 3）
 4. 子を持つ定期ダイヤを消す → FK で拒否される。臨時・運休日つきを消すと、その行のサブテーブルの行も消える（Task 1 の確認）
-5. `date` が `2026-9-19` のような形 → 400（Task 4）
+5. `date` が `2026-9-19` のような形 → 422（Task 4）
 
 ---
 
@@ -178,7 +178,7 @@ describe('resolveActiveCalendarIds', () => {
 
 - [ ] **Step 1: controller spec に足す**
   - `GET /active?date=2027-03-20` は service に `{ date: '2027-03-20' }` を渡し、結果をそのまま返す。Cache-Control は `private, max-age=3600`
-  - `GET /active?date=2027-3-20` と `GET /active`（date なし）は 400（Review Focus 5）
+  - `GET /active?date=2027-3-20` と `GET /active`（date なし）は 422（Review Focus 5）
   - `GET /active?date=2027-03-20` が `/:id` に取られない（service の `findOne` が呼ばれない）
 - [ ] **Step 2: service spec に足す** — query の結果をそのまま返す
 - [ ] **Step 3: 落ちるのを見る** — `npx vitest run src/libs/calendar/presentation/calendar.v3.controller.spec.ts src/libs/calendar/usecase/calendar.v3.service.spec.ts` → FAIL
