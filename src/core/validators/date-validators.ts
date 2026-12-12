@@ -1,6 +1,6 @@
 import dayjs from 'dayjs';
 import { isISO8601, ValidateBy } from 'class-validator';
-import type { ValidationArguments } from 'class-validator';
+import type { ValidationArguments, ValidationOptions } from 'class-validator';
 
 const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const OFFSET_PATTERN = /(Z|[+-]\d{2}:\d{2})$/;
@@ -19,15 +19,20 @@ function isDateOnly(value: unknown): value is string {
 }
 
 /** `YYYY-MM-DD` で、暦にある日 */
-export const IsDateOnly = (): PropertyDecorator =>
-    ValidateBy({
-        name: 'isDateOnly',
-        validator: {
-            validate: (value: unknown) => isDateOnly(value),
-            defaultMessage: () =>
-                '$property must be a date in YYYY-MM-DD format',
+export const IsDateOnly = (
+    validationOptions?: ValidationOptions,
+): PropertyDecorator =>
+    ValidateBy(
+        {
+            name: 'isDateOnly',
+            validator: {
+                validate: (value: unknown) => isDateOnly(value),
+                defaultMessage: () =>
+                    '$property must be a date in YYYY-MM-DD format',
+            },
         },
-    });
+        validationOptions,
+    );
 
 /** 時差の付いた ISO 8601 で、Date にできる */
 export const IsInstant = (): PropertyDecorator =>

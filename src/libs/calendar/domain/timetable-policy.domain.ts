@@ -1,0 +1,475 @@
+import { UseCaseError } from '../../../core/classes/custom-error.js';
+import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
+import type { OperationMode } from './calendar-kind.js';
+import type { CalendarDateRow } from './calendar-rule.js';
+import {
+    CancellableCalendar,
+    type Calendar,
+    type RegularCalendar,
+    SpecialCalendar,
+} from './calendar.domain.js';
+
+export interface TimetableSnapshot {
+    /** 書き込みに関わる定期 */
+    regulars: RegularCalendar[];
+    /** 関わる定期の子と、関わる日に有効な臨時 */
+    specials: SpecialCalendar[];
+    cancellables: CancellableCalendar[];
+    /** 臨時の id → 運用番号 */
+    operationNumbers: ReadonlyMap<string, string[]>;
+    /** 列車の id → 今の calendarId（運休日つきに属する列車と、指定された列車） */
+    tripCalendarIds: ReadonlyMap<string, string>;
+}
+
+export interface TimetableChanges {
+    saved: Calendar[];
+    deleted: Calendar[];
+    tripMoves: { tripId: string; calendarId: string }[];
+    /** 作った・直した・消したカレンダーとその親（失効に使う）。重複なし */
+    touchedCalendarIds: string[];
+}
+
+export interface SpecialPatch {
+    calendarName?: string;
+    parentCalendarIds?: string[];
+    operationMode?: OperationMode;
+    operatingDates?: string[];
+}
+
+interface TripAssign {
+    parentId: string;
+    sources: Set<string>;
+}
+
+interface Work {
+    snapshot: TimetableSnapshot;
+    before: Map<string, string>;
+    specials: Map<string, SpecialCalendar>;
+    deletedSpecialIds: Set<string>;
+    tripAssign: Map<string, TripAssign>;
+}
+
+/** 保存する中身が変わったかを比べる文字列。キーの並びに左右されないよう、項目を決めた順で組む */
+function fingerprint(c: Calendar): string {
+    const { serviceId, calendarName, rule, rows } = c.props;
+    const parts: unknown[] = [
+        c.kind,
+        serviceId,
+        calendarName,
+        [
+            rule.sunday,
+            rule.monday,
+            rule.tuesday,
+            rule.wednesday,
+            rule.thursday,
+            rule.friday,
+            rule.saturday,
+            rule.startDate,
+            rule.endDate,
+        ],
+        [...rows]
+            .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+            .map((r) => [r.date, r.exceptionType]),
+    ];
+    if (c instanceof SpecialCalendar) {
+        parts.push(
+            [...c.props.parentIds].sort(),
+            c.props.operationMode,
+            [...c.props.operatingDates].sort(),
+        );
+    } else if (c instanceof CancellableCalendar) {
+        parts.push(c.props.parentId, [...c.props.sourceSpecialIds].sort());
+    }
+    return JSON.stringify(parts);
+}
+
+function begin(snapshot: TimetableSnapshot): Work {
+    const before = new Map<string, string>();
+    for (const c of [
+        ...snapshot.regulars,
+        ...snapshot.specials,
+        ...snapshot.cancellables,
+    ]) {
+        before.set(c.id.value, fingerprint(c));
+    }
+    const cancellableById = new Map(
+        snapshot.cancellables.map((c) => [c.id.value, c]),
+    );
+    const regularIds = new Set(snapshot.regulars.map((r) => r.id.value));
+    const tripAssign = new Map<string, TripAssign>();
+    for (const [tripId, calendarId] of snapshot.tripCalendarIds) {
+        const c = cancellableById.get(calendarId);
+        if (c) {
+            tripAssign.set(tripId, {
+                parentId: c.props.parentId,
+                sources: new Set(c.props.sourceSpecialIds),
+            });
+        } else if (regularIds.has(calendarId)) {
+            tripAssign.set(tripId, {
+                parentId: calendarId,
+                sources: new Set(),
+            });
+        }
+    }
+    return {
+        snapshot,
+        before,
+        specials: new Map(snapshot.specials.map((s) => [s.id.value, s])),
+        deletedSpecialIds: new Set(),
+        tripAssign,
+    };
+}
+
+function findRegular(snapshot: TimetableSnapshot, id: string): RegularCalendar {
+    const r = snapshot.regulars.find((x) => x.id.value === id);
+    if (!r) {
+        throw new UseCaseError('定期のカレンダーが見つかりません', {
+            calendarId: id,
+        });
+    }
+    return r;
+}
+
+function findSpecial(work: Work, id: string): SpecialCalendar {
+    const s = work.specials.get(id);
+    if (!s) {
+        throw new UseCaseError('臨時のカレンダーが見つかりません', {
+            calendarId: id,
+        });
+    }
+    return s;
+}
+
+const keyOf = (parentId: string, sources: Iterable<string>): string =>
+    [parentId, ...[...sources].sort()].join('|');
+
+function validate(work: Work, targetSpecialId: string | null): void {
+    const { snapshot } = work;
+    const regulars = new Map(snapshot.regulars.map((r) => [r.id.value, r]));
+    const live = [...work.specials.values()].filter(
+        (s) => !work.deletedSpecialIds.has(s.id.value),
+    );
+
+    // 運転日はどれかの親が有効な日だけ
+    for (const s of live) {
+        const parents = s.props.parentIds.map((id) => regulars.get(id));
+        if (parents.some((p) => p === undefined)) {
+            if (s.id.value === targetSpecialId) {
+                throw new UseCaseError('親の定期が見つかりません', {
+                    calendarId: s.id.value,
+                    parentIds: s.props.parentIds,
+                });
+            }
+            throw new UnexpectedError(
+                '臨時の親の定期がスナップショットに入っていません',
+                {
+                    specialId: s.id.value,
+                    missingParentIds: s.props.parentIds.filter(
+                        (_, i) => parents[i] === undefined,
+                    ),
+                },
+            );
+        }
+        for (const date of s.props.operatingDates) {
+            if (!parents.some((p) => p?.isActiveOn(date))) {
+                throw new UseCaseError(
+                    'どの親の定期も有効でない日は運転日にできません',
+                    { calendarId: s.id.value, date },
+                );
+            }
+        }
+    }
+
+    // 同じ日に replace の臨時が 2 つ有効になるのは拒否
+    const replaceByDate = new Map<string, string>();
+    for (const s of live) {
+        if (s.props.operationMode !== 'replace') continue;
+        for (const date of s.props.operatingDates) {
+            const other = replaceByDate.get(date);
+            if (other !== undefined) {
+                throw new UseCaseError(
+                    '同じ日に置き換えの臨時を 2 つ有効にはできません',
+                    { calendarIds: [other, s.id.value], date },
+                );
+            }
+            replaceByDate.set(date, s.id.value);
+        }
+    }
+
+    // append どうしで同じ日に同じ運用番号は拒否
+    const numbersByDate = new Map<string, Map<string, string>>();
+    for (const s of live) {
+        if (s.props.operationMode !== 'append') continue;
+        const numbers = snapshot.operationNumbers.get(s.id.value) ?? [];
+        for (const date of s.props.operatingDates) {
+            const seen = numbersByDate.get(date) ?? new Map<string, string>();
+            numbersByDate.set(date, seen);
+            for (const n of new Set(numbers)) {
+                const other = seen.get(n);
+                if (other !== undefined && other !== s.id.value) {
+                    throw new UseCaseError(
+                        '同じ日に同じ運用番号の臨時が重なっています',
+                        {
+                            calendarIds: [other, s.id.value],
+                            date,
+                            operationNumber: n,
+                        },
+                    );
+                }
+                seen.set(n, s.id.value);
+            }
+        }
+    }
+}
+
+function finalize(
+    work: Work,
+    opts: {
+        targetSpecialId: string | null;
+        extraSaved?: Calendar[];
+        extraDeleted?: Calendar[];
+    },
+): TimetableChanges {
+    validate(work, opts.targetSpecialId);
+    const { snapshot } = work;
+    const regulars = new Map(snapshot.regulars.map((r) => [r.id.value, r]));
+
+    const existingByKey = new Map<string, CancellableCalendar>();
+    const relevant = snapshot.cancellables.filter((c) =>
+        regulars.has(c.props.parentId),
+    );
+    for (const c of relevant) {
+        if (!existingByKey.has(c.sourceKey())) {
+            existingByKey.set(c.sourceKey(), c);
+        }
+    }
+
+    const sourcesOf = (ids: string[], parentId: string): SpecialCalendar[] =>
+        ids.map((id) => {
+            const s = findSpecial(work, id);
+            if (!s.props.parentIds.includes(parentId)) {
+                throw new UseCaseError(
+                    '臨時の親から外せません。先に置き換える列車から外してください',
+                    { specialId: id, parentId },
+                );
+            }
+            return s;
+        });
+
+    const tripMoves: { tripId: string; calendarId: string }[] = [];
+    const used = new Set<string>();
+    const created: CancellableCalendar[] = [];
+    const createdByKey = new Map<string, CancellableCalendar>();
+
+    for (const [tripId, a] of work.tripAssign) {
+        const ids = [...a.sources].sort();
+        let targetId: string;
+        if (ids.length === 0) {
+            targetId = a.parentId;
+        } else {
+            const key = keyOf(a.parentId, ids);
+            let c = existingByKey.get(key) ?? createdByKey.get(key);
+            if (!c) {
+                c = CancellableCalendar.createFor(
+                    findRegular(snapshot, a.parentId),
+                    sourcesOf(ids, a.parentId),
+                );
+                created.push(c);
+                createdByKey.set(key, c);
+            }
+            used.add(c.id.value);
+            targetId = c.id.value;
+        }
+        if (snapshot.tripCalendarIds.get(tripId) !== targetId) {
+            tripMoves.push({ tripId, calendarId: targetId });
+        }
+    }
+
+    const saved: Calendar[] = [...(opts.extraSaved ?? [])];
+    const deleted: Calendar[] = [...(opts.extraDeleted ?? [])];
+    for (const c of relevant) {
+        if (!used.has(c.id.value)) {
+            deleted.push(c);
+            continue;
+        }
+        c.rebuild(
+            regulars.get(c.props.parentId) as RegularCalendar,
+            sourcesOf(c.props.sourceSpecialIds, c.props.parentId),
+        );
+    }
+    saved.push(...created);
+    for (const c of [
+        ...snapshot.regulars,
+        ...work.specials.values(),
+        ...relevant,
+    ]) {
+        const was = work.before.get(c.id.value);
+        if (
+            was !== undefined &&
+            was !== fingerprint(c) &&
+            !saved.includes(c) &&
+            !deleted.includes(c)
+        ) {
+            saved.push(c);
+        }
+    }
+
+    const touched = new Set<string>();
+    const everyCancellable = [...snapshot.cancellables, ...created];
+    const touchCalendar = (c: Calendar): void => {
+        touched.add(c.id.value);
+        if (c instanceof SpecialCalendar) {
+            for (const p of c.props.parentIds) touched.add(p);
+        } else if (c instanceof CancellableCalendar) {
+            touched.add(c.props.parentId);
+            for (const sid of c.props.sourceSpecialIds) touched.add(sid);
+        }
+    };
+    for (const c of [...saved, ...deleted]) touchCalendar(c);
+    // 付け替えた列車の元と先（運休日つきなら、その親と元の臨時も）
+    for (const move of tripMoves) {
+        for (const id of [
+            snapshot.tripCalendarIds.get(move.tripId),
+            move.calendarId,
+        ]) {
+            if (id === undefined) continue;
+            touched.add(id);
+            const c = everyCancellable.find((x) => x.id.value === id);
+            if (c) touchCalendar(c);
+        }
+    }
+    if (opts.targetSpecialId !== null) touched.add(opts.targetSpecialId);
+    return {
+        saved,
+        deleted,
+        tripMoves,
+        touchedCalendarIds: [...touched],
+    };
+}
+
+/** 臨時・運休日つきの書き込みにまたがる決まり（spec 2・3）。I/O を持たない */
+export class TimetablePolicy {
+    private constructor() {}
+
+    static createSpecial(
+        snapshot: TimetableSnapshot,
+        input: {
+            calendarName: string;
+            parentCalendarIds: string[];
+            operationMode: OperationMode;
+            operatingDates: string[];
+        },
+    ): { special: SpecialCalendar; changes: TimetableChanges } {
+        const work = begin(snapshot);
+        const parents = input.parentCalendarIds.map((id) =>
+            findRegular(snapshot, id),
+        );
+        if (parents.length === 0) {
+            throw new UseCaseError('臨時カレンダーには親の定期が要ります', {});
+        }
+        const special = SpecialCalendar.create({
+            serviceId: parents[0].props.serviceId,
+            calendarName: input.calendarName,
+            parents,
+            operationMode: input.operationMode,
+            operatingDates: input.operatingDates,
+        });
+        work.specials.set(special.id.value, special);
+        const changes = finalize(work, {
+            targetSpecialId: special.id.value,
+            extraSaved: [special],
+        });
+        return { special, changes };
+    }
+
+    static updateSpecial(
+        snapshot: TimetableSnapshot,
+        id: string,
+        patch: SpecialPatch,
+    ): TimetableChanges {
+        const work = begin(snapshot);
+        const special = findSpecial(work, id);
+        special.update({
+            calendarName: patch.calendarName,
+            operationMode: patch.operationMode,
+            operatingDates: patch.operatingDates,
+            parents: patch.parentCalendarIds?.map((pid) =>
+                findRegular(snapshot, pid),
+            ),
+        });
+        return finalize(work, { targetSpecialId: id });
+    }
+
+    static deleteSpecial(
+        snapshot: TimetableSnapshot,
+        id: string,
+        usage: { tripCount: number; operationCount: number },
+    ): TimetableChanges {
+        const work = begin(snapshot);
+        const special = findSpecial(work, id);
+        if (usage.tripCount > 0 || usage.operationCount > 0) {
+            throw new UseCaseError('列車か運用が残っている臨時は消せません', {
+                calendarId: id,
+                ...usage,
+            });
+        }
+        work.deletedSpecialIds.add(id);
+        for (const a of work.tripAssign.values()) a.sources.delete(id);
+        return finalize(work, {
+            targetSpecialId: null,
+            extraDeleted: [special],
+        });
+    }
+
+    static setReplacedTrips(
+        snapshot: TimetableSnapshot,
+        specialId: string,
+        tripIds: string[],
+    ): TimetableChanges {
+        const work = begin(snapshot);
+        const special = findSpecial(work, specialId);
+        const wanted = new Set(tripIds);
+        for (const tripId of wanted) {
+            if (!snapshot.tripCalendarIds.has(tripId)) {
+                throw new UseCaseError('列車が見つかりません', { tripId });
+            }
+            const a = work.tripAssign.get(tripId);
+            if (!a) {
+                const calendarId = snapshot.tripCalendarIds.get(tripId);
+                if (calendarId !== undefined && work.specials.has(calendarId)) {
+                    throw new UseCaseError(
+                        '定期か運休日つきの列車だけを置き換えの対象にできます',
+                        { tripId, calendarId },
+                    );
+                }
+                // スナップショットは臨時の親の定期とその子だけを読む。ここに来るのは、
+                // それ以外の定期（臨時の親ではない）か、読んでいない臨時の列車
+                throw new UseCaseError(
+                    '列車の定期ダイヤが、この臨時の親の定期ではありません',
+                    { tripId, specialId, calendarId },
+                );
+            }
+            if (!special.props.parentIds.includes(a.parentId)) {
+                throw new UseCaseError(
+                    '列車の親の定期が、臨時の親に入っていません',
+                    { tripId, specialId, parentId: a.parentId },
+                );
+            }
+        }
+        for (const [tripId, a] of work.tripAssign) {
+            if (wanted.has(tripId)) a.sources.add(specialId);
+            else a.sources.delete(specialId);
+        }
+        return finalize(work, { targetSpecialId: specialId });
+    }
+
+    static replaceRegularRows(
+        snapshot: TimetableSnapshot,
+        regularId: string,
+        rows: CalendarDateRow[],
+    ): TimetableChanges {
+        const work = begin(snapshot);
+        findRegular(snapshot, regularId).replaceRows(rows);
+        return finalize(work, { targetSpecialId: null });
+    }
+}

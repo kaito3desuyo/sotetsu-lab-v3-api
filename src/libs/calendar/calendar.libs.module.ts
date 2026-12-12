@@ -7,10 +7,14 @@ import { CalendarSpecialSettingModel } from './infrastructure/models/calendar-sp
 import { CalendarDateModel } from './infrastructure/models/calendar-date.model.js';
 import { CalendarModel } from './infrastructure/models/calendar.model.js';
 import { CalendarDateQuery } from './infrastructure/queries/calendar-date.query.js';
+import { CalendarRepository } from './infrastructure/repositories/calendar.repository.js';
+import { TripLibsModule } from '../trip/trip.libs.module.js';
+import { TimetableSnapshotLoader } from './usecase/timetable-snapshot.loader.js';
 import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
 
 @Module({
     imports: [
+        TripLibsModule,
         TypeOrmModule.forFeature([
             CalendarModel,
             CalendarDateModel,
@@ -19,7 +23,19 @@ import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
             CalendarSpecialSettingModel,
         ]),
     ],
-    exports: [CalendarQuery, CalendarDateQuery, CalendarDateCommand],
-    providers: [CalendarQuery, CalendarDateQuery, CalendarDateCommand],
+    exports: [
+        CalendarQuery,
+        CalendarDateQuery,
+        CalendarDateCommand,
+        CalendarRepository,
+        TimetableSnapshotLoader,
+    ],
+    providers: [
+        CalendarQuery,
+        CalendarDateQuery,
+        CalendarDateCommand,
+        CalendarRepository,
+        TimetableSnapshotLoader,
+    ],
 })
 export class CalendarLibsModule {}

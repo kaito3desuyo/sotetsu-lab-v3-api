@@ -19,6 +19,7 @@
 ## 決定
 
 1. **カレンダーを 3 種類に分ける。** 定期ダイヤ（regular・親を持たない）、臨時ダイヤ（special・運転日を type1 で 1 日ずつ持つ）、運休日つきダイヤ（cancellable・親の写しに運休日 type2 を足したもの。利用者には見せない）である。もとの設計の「派生」は、独特すぎる言葉なので「運休日つきダイヤ」と呼び直す（2026-12-11 ユーザー指示）。domain のクラスは `RegularCalendar`・`SpecialCalendar`・`CancellableCalendar`、定期 1 つとその子を束ねる集約は `Timetable` にする。
+    - 集約の形は ADR-0025 で改めた（`Timetable` は作らず、カレンダー 1 行を集約とする）。
 2. **関係と設定は 3 つのサブテーブルに持ち、`calendars` と `calendar_dates` には列を足さない。** 3 つとも主キーは別の `id`（uuid）で、`created_at`・`updated_at`（timestamptz(3)）を持つ（2026-12-11 ユーザー指示）。
     - `calendar_parents`: `calendar_id`・`parent_calendar_id`（どちらも `calendars.id` への FK）。2 列の組で一意。臨時・運休日つき → 親の定期ダイヤ。
     - `calendar_cancellation_sources`: `cancellable_calendar_id`・`special_calendar_id`（どちらも `calendars.id` への FK）。2 列の組で一意。運休日つきダイヤ → 運休日の出どころになる臨時ダイヤ。
