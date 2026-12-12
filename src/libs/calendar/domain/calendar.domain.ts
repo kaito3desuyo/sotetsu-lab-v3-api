@@ -1,0 +1,331 @@
+import { AggregatedRoot } from '../../../core/classes/aggregated-root.js';
+import { UseCaseError } from '../../../core/classes/custom-error.js';
+import { UniqueEntityId } from '../../../core/classes/unique-entity-id.js';
+import type { CalendarKind, OperationMode } from './calendar-kind.js';
+import {
+    buildCancellableRows,
+    isActiveOn,
+    type CalendarDateRow,
+    type CalendarRule,
+} from './calendar-rule.js';
+
+export interface CalendarProps {
+    serviceId: string;
+    calendarName: string;
+    rule: CalendarRule;
+    rows: CalendarDateRow[];
+}
+
+export interface SpecialCalendarProps extends CalendarProps {
+    parentIds: string[];
+    operationMode: OperationMode;
+    /** YYYY-MM-DD・昇順・重複なし */
+    operatingDates: string[];
+}
+
+export interface CancellableCalendarProps extends CalendarProps {
+    parentId: string;
+    /** 昇順 */
+    sourceSpecialIds: string[];
+}
+
+/**
+ * カレンダー（集約ルートはカレンダー 1 行）。種類は定期・臨時・運休日つきの 3 つ。
+ * 複数のカレンダーにまたがる決まりは TimetablePolicy が守る。
+ */
+export abstract class Calendar<
+    T extends CalendarProps = CalendarProps,
+> extends AggregatedRoot<T> {
+    abstract readonly kind: CalendarKind;
+
+    get props(): Readonly<T> {
+        return this._props;
+    }
+
+    isActiveOn(date: string): boolean {
+        return isActiveOn(this._props.rule, this._props.rows, date);
+    }
+}
+
+export class RegularCalendar extends Calendar<CalendarProps> {
+    readonly kind = 'regular' as const;
+
+    private constructor(props: CalendarProps, id?: UniqueEntityId) {
+        super(props, id);
+    }
+
+    static create(props: CalendarProps): RegularCalendar {
+        return new RegularCalendar(props);
+    }
+
+    static reconstruct(
+        props: CalendarProps,
+        id: UniqueEntityId,
+    ): RegularCalendar {
+        return new RegularCalendar(props, id);
+    }
+
+    replaceRows(rows: CalendarDateRow[]): void {
+        const seen = new Set<string>();
+        for (const row of rows) {
+            if (seen.has(row.date)) {
+                throw new UseCaseError(
+                    '同じ日の calendar_dates の行が 2 つあります',
+                    { calendarId: this.id.value, date: row.date },
+                );
+            }
+            seen.add(row.date);
+        }
+        this._props.rows = rows.map((r) => ({ ...r }));
+    }
+}
+
+const ALL_FALSE_WEEKDAYS = {
+    sunday: false,
+    monday: false,
+    tuesday: false,
+    wednesday: false,
+    thursday: false,
+    friday: false,
+    saturday: false,
+} as const;
+
+interface SpecialInput {
+    calendarName: string;
+    parents: RegularCalendar[];
+    operationMode: OperationMode;
+    operatingDates: string[];
+}
+
+interface SpecialDerived {
+    parentIds: string[];
+    rule: CalendarRule;
+    rows: CalendarDateRow[];
+    operatingDates: string[];
+}
+
+function deriveSpecial(
+    serviceId: string | null,
+    input: SpecialInput,
+    calendarId: string | null,
+): SpecialDerived {
+    const { parents, operationMode, operatingDates } = input;
+    if (parents.length === 0) {
+        throw new UseCaseError('臨時カレンダーには親の定期が要ります', {
+            calendarId,
+        });
+    }
+    const parentServiceId = parents[0].props.serviceId;
+    for (const p of parents) {
+        if (p.props.serviceId !== parentServiceId) {
+            throw new UseCaseError('親の定期の service_id がそろっていません', {
+                calendarId,
+                parentId: p.id.value,
+            });
+        }
+    }
+    if (serviceId !== null && serviceId !== parentServiceId) {
+        throw new UseCaseError('親の定期の service_id が変わっています', {
+            calendarId,
+            serviceId,
+        });
+    }
+    if (operationMode === 'replace' && parents.length > 1) {
+        throw new UseCaseError('置き換えの臨時の親は 1 つだけです', {
+            calendarId,
+            parentIds: parents.map((p) => p.id.value),
+        });
+    }
+    const sorted = [...operatingDates].sort();
+    for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i] === sorted[i - 1]) {
+            throw new UseCaseError('運転日が重なっています', {
+                calendarId,
+                date: sorted[i],
+            });
+        }
+    }
+
+    const starts = parents.map((p) => p.props.rule.startDate);
+    const ends = parents.map((p) => p.props.rule.endDate);
+    const startDate = starts.some((s) => s === null)
+        ? null
+        : starts.reduce<string | null>(
+              (min, s) => (min === null || (s !== null && s < min) ? s : min),
+              null,
+          );
+    const endDate = ends.some((e) => e === null)
+        ? null
+        : ends.reduce<string | null>(
+              (max, e) => (max === null || (e !== null && e > max) ? e : max),
+              null,
+          );
+
+    return {
+        parentIds: parents.map((p) => p.id.value),
+        rule: { ...ALL_FALSE_WEEKDAYS, startDate, endDate },
+        rows: sorted.map((date) => ({ date, exceptionType: 1 as const })),
+        operatingDates: sorted,
+    };
+}
+
+export class SpecialCalendar extends Calendar<SpecialCalendarProps> {
+    readonly kind = 'special' as const;
+
+    private constructor(props: SpecialCalendarProps, id?: UniqueEntityId) {
+        super(props, id);
+    }
+
+    static create(input: {
+        serviceId: string;
+        calendarName: string;
+        parents: RegularCalendar[];
+        operationMode: OperationMode;
+        operatingDates: string[];
+    }): SpecialCalendar {
+        const d = deriveSpecial(input.serviceId, input, null);
+        return new SpecialCalendar({
+            serviceId: input.serviceId,
+            calendarName: input.calendarName,
+            rule: d.rule,
+            rows: d.rows,
+            parentIds: d.parentIds,
+            operationMode: input.operationMode,
+            operatingDates: d.operatingDates,
+        });
+    }
+
+    static reconstruct(
+        props: SpecialCalendarProps,
+        id: UniqueEntityId,
+    ): SpecialCalendar {
+        return new SpecialCalendar(props, id);
+    }
+
+    update(
+        patch: Partial<{
+            calendarName: string;
+            parents: RegularCalendar[];
+            operationMode: OperationMode;
+            operatingDates: string[];
+        }>,
+    ): void {
+        const next = {
+            calendarName: patch.calendarName ?? this._props.calendarName,
+            operationMode: patch.operationMode ?? this._props.operationMode,
+            operatingDates: patch.operatingDates ?? this._props.operatingDates,
+        };
+        // 親を渡されなければ親の期間は変わらないので、親の検査は渡されたときだけ行う
+        if (patch.parents === undefined) {
+            if (
+                next.operationMode === 'replace' &&
+                this._props.parentIds.length > 1
+            ) {
+                throw new UseCaseError('置き換えの臨時の親は 1 つだけです', {
+                    calendarId: this.id.value,
+                    parentIds: this._props.parentIds,
+                });
+            }
+            const sorted = [...next.operatingDates].sort();
+            for (let i = 1; i < sorted.length; i++) {
+                if (sorted[i] === sorted[i - 1]) {
+                    throw new UseCaseError('運転日が重なっています', {
+                        calendarId: this.id.value,
+                        date: sorted[i],
+                    });
+                }
+            }
+            this._props.calendarName = next.calendarName;
+            this._props.operationMode = next.operationMode;
+            this._props.operatingDates = sorted;
+            this._props.rows = sorted.map((date) => ({
+                date,
+                exceptionType: 1 as const,
+            }));
+            return;
+        }
+        const d = deriveSpecial(
+            this._props.serviceId,
+            { ...next, parents: patch.parents },
+            this.id.value,
+        );
+        this._props.calendarName = next.calendarName;
+        this._props.operationMode = next.operationMode;
+        this._props.parentIds = d.parentIds;
+        this._props.rule = d.rule;
+        this._props.rows = d.rows;
+        this._props.operatingDates = d.operatingDates;
+    }
+}
+
+function cancellableName(
+    parent: RegularCalendar,
+    sources: readonly SpecialCalendar[],
+): string {
+    const names = sources.map((s) => s.props.calendarName).join('・');
+    return `${parent.props.calendarName}（${names}の日は運休）`;
+}
+
+function deriveCancellable(
+    parent: RegularCalendar,
+    sources: readonly SpecialCalendar[],
+) {
+    const ordered = [...sources].sort((a, b) =>
+        a.id.value < b.id.value ? -1 : a.id.value > b.id.value ? 1 : 0,
+    );
+    const cancelled = [
+        ...new Set(ordered.flatMap((s) => s.props.operatingDates)),
+    ].sort();
+    return {
+        calendarName: cancellableName(parent, ordered),
+        serviceId: parent.props.serviceId,
+        rule: { ...parent.props.rule },
+        rows: buildCancellableRows({
+            parentRule: parent.props.rule,
+            parentRows: parent.props.rows,
+            cancelledDates: cancelled,
+        }),
+        parentId: parent.id.value,
+        sourceSpecialIds: ordered.map((s) => s.id.value),
+    };
+}
+
+export class CancellableCalendar extends Calendar<CancellableCalendarProps> {
+    readonly kind = 'cancellable' as const;
+
+    private constructor(props: CancellableCalendarProps, id?: UniqueEntityId) {
+        super(props, id);
+    }
+
+    static createFor(
+        parent: RegularCalendar,
+        sources: SpecialCalendar[],
+    ): CancellableCalendar {
+        return new CancellableCalendar(deriveCancellable(parent, sources));
+    }
+
+    static reconstruct(
+        props: CancellableCalendarProps,
+        id: UniqueEntityId,
+    ): CancellableCalendar {
+        return new CancellableCalendar(props, id);
+    }
+
+    /** 親・結んだ臨時が変わったあとに、名前・rule・rows・sourceSpecialIds を作り直す */
+    rebuild(parent: RegularCalendar, sources: SpecialCalendar[]): void {
+        const d = deriveCancellable(parent, sources);
+        if (d.parentId !== this._props.parentId) {
+            throw new UseCaseError('運休日つきの親は変えられません', {
+                calendarId: this.id.value,
+                parentId: d.parentId,
+            });
+        }
+        Object.assign(this._props, d);
+    }
+
+    sourceKey(): string {
+        return [this._props.parentId, ...this._props.sourceSpecialIds].join(
+            '|',
+        );
+    }
+}
