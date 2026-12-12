@@ -31,8 +31,6 @@ export class CreateTripDto extends ValidatableTripDto<undefined> {
 
     calendarId!: string | null;
 
-    extraCalendarId!: string | null;
-
     @ValidateNested({ each: true })
     @Type(() => CreateTimeDto)
     @ArrayNotEmpty()

@@ -26,11 +26,11 @@ export const TripDomainBuilder = {
                 depotIn: dto.depotIn,
                 depotOut: dto.depotOut,
                 calendarId: dto.calendarId,
-                extraCalendarId: dto.extraCalendarId,
                 times: TimesDomainBuilder.buildFromDetailsDto(dto.times),
-                tripOperationLists: TripOperationListsDomainBuilder.buildFromDetailsDto(
-                    dto.tripOperationLists,
-                ),
+                tripOperationLists:
+                    TripOperationListsDomainBuilder.buildFromDetailsDto(
+                        dto.tripOperationLists,
+                    ),
             },
             new UniqueEntityId(dto.id),
         );
@@ -46,11 +46,11 @@ export const TripDomainBuilder = {
             depotIn: dto.depotIn,
             depotOut: dto.depotOut,
             calendarId: dto.calendarId,
-            extraCalendarId: dto.extraCalendarId,
             times: TimesDomainBuilder.buildFromCreateDto(dto.times),
-            tripOperationLists: TripOperationListsDomainBuilder.buildFromCreateDto(
-                dto.tripOperationLists,
-            ),
+            tripOperationLists:
+                TripOperationListsDomainBuilder.buildFromCreateDto(
+                    dto.tripOperationLists,
+                ),
         });
     },
     buildFromReplaceDto: (dto: ReplaceTripDto): Trip => {
@@ -65,11 +65,11 @@ export const TripDomainBuilder = {
                 depotIn: dto.depotIn,
                 depotOut: dto.depotOut,
                 calendarId: dto.calendarId,
-                extraCalendarId: dto.extraCalendarId,
                 times: TimesDomainBuilder.buildFromReplaceDto(dto.times),
-                tripOperationLists: TripOperationListsDomainBuilder.buildFromReplaceDto(
-                    dto.tripOperationLists,
-                ),
+                tripOperationLists:
+                    TripOperationListsDomainBuilder.buildFromReplaceDto(
+                        dto.tripOperationLists,
+                    ),
             },
             new UniqueEntityId(dto.id),
         );

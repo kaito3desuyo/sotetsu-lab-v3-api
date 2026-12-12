@@ -179,7 +179,6 @@ describe('TripBlockQuery - findManyByFilterWithSelection', () => {
             'trips.depotIn',
             'trips.depotOut',
             'trips.calendarId',
-            'trips.extraCalendarId',
             'trips.createdAt',
             'trips.updatedAt',
         ]);

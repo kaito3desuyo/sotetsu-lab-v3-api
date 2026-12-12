@@ -32,7 +32,6 @@ const trip = (id: string, tripNumber: string, operationId: string) => ({
     depotIn: false,
     depotOut: false,
     calendarId: 'from',
-    extraCalendarId: null,
     times: [time(`${id}-t1`, id, 's1', 1), time(`${id}-t2`, id, 's2', 2)],
     tripOperationLists: [
         {

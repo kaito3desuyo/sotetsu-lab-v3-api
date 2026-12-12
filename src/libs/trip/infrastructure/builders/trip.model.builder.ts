@@ -16,7 +16,6 @@ export const TripModelBuilder = {
             depotIn: domain.props.depotIn,
             depotOut: domain.props.depotOut,
             calendarId: domain.props.calendarId,
-            extraCalendarId: domain.props.extraCalendarId,
             times: domain.props.times
                 .getItems()
                 .map((time) => TimeModelBuilder.buildFromDomain(time)),
