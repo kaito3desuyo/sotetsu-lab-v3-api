@@ -1,9 +1,73 @@
-import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsUUID } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import {
+    ArrayMaxSize,
+    ArrayMinSize,
+    IsArray,
+    IsBoolean,
+    IsInt,
+    IsOptional,
+    IsUUID,
+    Validate,
+    ValidateIf,
+    ValidationArguments,
+    ValidatorConstraint,
+    type ValidatorConstraintInterface,
+} from 'class-validator';
+
+/** calendarId と calendarIds を同時には受け取らない */
+@ValidatorConstraint({ name: 'notWithCalendarIds', async: false })
+class NotWithCalendarIdsConstraint implements ValidatorConstraintInterface {
+    validate(_value: unknown, args: ValidationArguments): boolean {
+        return (
+            (args.object as TripBlockFindManyByFilterQuery).calendarIds ===
+            undefined
+        );
+    }
+
+    defaultMessage(): string {
+        return 'calendarId と calendarIds はどちらか一方だけを指定する';
+    }
+}
 
 export class TripBlockFindManyByFilterQuery {
+    /** calendarIds が無いときは必須。あるときは同時に指定できない */
+    @ValidateIf(
+        (o: TripBlockFindManyByFilterQuery) =>
+            o.calendarIds === undefined || o.calendarId !== undefined,
+    )
+    @Validate(NotWithCalendarIdsConstraint)
     @IsUUID()
-    calendarId!: string;
+    calendarId?: string;
+
+    /** `a,b,c` のカンマ区切り（繰り返し指定の配列も可）。1〜20 個の UUID */
+    @ValidateIf(
+        (o: TripBlockFindManyByFilterQuery) => o.calendarIds !== undefined,
+    )
+    @Transform(({ value }: { value: unknown }) => {
+        if (value === undefined || value === null) return undefined;
+        const items = Array.isArray(value) ? value : [value];
+        return items.flatMap((item) =>
+            typeof item === 'string'
+                ? item
+                      .split(',')
+                      .map((x) => x.trim())
+                      .filter((x) => x !== '')
+                : [item],
+        );
+    })
+    @IsArray()
+    @ArrayMinSize(1)
+    @ArrayMaxSize(20)
+    @IsUUID('all', { each: true })
+    calendarIds?: string[];
+
+    /** calendarId のときだけ、臨時の子も束ねる。`'true'` のときだけ true */
+    @IsOptional()
+    @Transform(
+        ({ value }: { value: unknown }) => value === 'true' || value === true,
+    )
+    @IsBoolean()
+    includeSpecials?: boolean;
 
     @Type(() => Number)
     @IsInt()

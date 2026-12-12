@@ -131,4 +131,127 @@ describe('TripBlockFindManyByFilterQuery', () => {
 
         expect(errors).toHaveLength(0);
     });
+
+    describe('calendarId と calendarIds（どちらか一方だけ）', () => {
+        const OTHER_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+
+        it('両方無ければ検証エラー（422）', async () => {
+            const query = plainToInstance(TripBlockFindManyByFilterQuery, {
+                tripDirection: '0',
+            });
+
+            const errors = await validate(query, validatorOptions);
+
+            expect(errors.length).toBeGreaterThan(0);
+        });
+
+        it('両方あれば検証エラー（422）', async () => {
+            const query = plainToInstance(TripBlockFindManyByFilterQuery, {
+                calendarId: CALENDAR_ID,
+                calendarIds: OTHER_ID,
+                tripDirection: '0',
+            });
+
+            const errors = await validate(query, validatorOptions);
+
+            expect(errors.length).toBeGreaterThan(0);
+        });
+
+        it('calendarIds だけなら、カンマ区切りを配列にして通す（空白と空要素は落とす）', async () => {
+            const query = plainToInstance(TripBlockFindManyByFilterQuery, {
+                calendarIds: ` ${CALENDAR_ID}, ${OTHER_ID},,`,
+                tripDirection: '0',
+            });
+
+            const errors = await validate(query, validatorOptions);
+
+            expect(errors).toHaveLength(0);
+            expect(query.calendarIds).toEqual([CALENDAR_ID, OTHER_ID]);
+        });
+
+        it('calendarIds を繰り返し指定した配列でも受け取る', async () => {
+            const query = plainToInstance(TripBlockFindManyByFilterQuery, {
+                calendarIds: [CALENDAR_ID, `${OTHER_ID},${CALENDAR_ID}`],
+                tripDirection: '0',
+            });
+
+            const errors = await validate(query, validatorOptions);
+
+            expect(errors).toHaveLength(0);
+            expect(query.calendarIds).toEqual([
+                CALENDAR_ID,
+                OTHER_ID,
+                CALENDAR_ID,
+            ]);
+        });
+
+        it('calendarIds に UUID でないものがあれば検証エラー', async () => {
+            const query = plainToInstance(TripBlockFindManyByFilterQuery, {
+                calendarIds: `${CALENDAR_ID},not-a-uuid`,
+                tripDirection: '0',
+            });
+
+            const errors = await validate(query, validatorOptions);
+
+            expect(errors.some((e) => e.property === 'calendarIds')).toBe(true);
+        });
+
+        it('calendarIds が空文字なら検証エラー', async () => {
+            const query = plainToInstance(TripBlockFindManyByFilterQuery, {
+                calendarIds: '',
+                tripDirection: '0',
+            });
+
+            const errors = await validate(query, validatorOptions);
+
+            expect(errors.some((e) => e.property === 'calendarIds')).toBe(true);
+        });
+
+        it('calendarIds が 20 個なら通り、21 個なら検証エラー', async () => {
+            const ids = (n: number) =>
+                Array.from(
+                    { length: n },
+                    (_, i) =>
+                        `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+                ).join(',');
+
+            const ok = plainToInstance(TripBlockFindManyByFilterQuery, {
+                calendarIds: ids(20),
+                tripDirection: '0',
+            });
+            const ng = plainToInstance(TripBlockFindManyByFilterQuery, {
+                calendarIds: ids(21),
+                tripDirection: '0',
+            });
+
+            expect(await validate(ok, validatorOptions)).toHaveLength(0);
+            expect(
+                (await validate(ng, validatorOptions)).some(
+                    (e) => e.property === 'calendarIds',
+                ),
+            ).toBe(true);
+        });
+
+        it('includeSpecials は "true" のときだけ true', async () => {
+            const make = (value?: string) =>
+                plainToInstance(TripBlockFindManyByFilterQuery, {
+                    calendarId: CALENDAR_ID,
+                    tripDirection: '0',
+                    ...(value === undefined ? {} : { includeSpecials: value }),
+                });
+
+            const on = make('true');
+            const off = make('false');
+            const other = make('1');
+            const none = make();
+
+            for (const q of [on, off, other, none]) {
+                expect(await validate(q, validatorOptions)).toHaveLength(0);
+            }
+            expect(on.includeSpecials).toBe(true);
+            expect(off.includeSpecials).toBe(false);
+            expect(other.includeSpecials).toBe(false);
+            expect(none.includeSpecials).toBeUndefined();
+        });
+    });
 });

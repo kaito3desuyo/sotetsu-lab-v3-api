@@ -79,6 +79,41 @@ export class CalendarQuery {
         return CalendarsDtoBuilder.buildFromModel(models);
     }
 
+    /**
+     * 定期の子のカレンダー id を昇順で返す。calendar_special_settings があれば臨時、無ければ運休日つき。
+     */
+    async findChildCalendarIds(params: {
+        parentCalendarId: string;
+        kinds: ('special' | 'cancellable')[];
+    }): Promise<string[]> {
+        const { parentCalendarId, kinds } = params;
+        if (kinds.length === 0) {
+            return [];
+        }
+
+        const rows = await this.calendarParentRepository
+            .createQueryBuilder('parent')
+            .select('parent.calendar_id', 'id')
+            .addSelect('(setting.id IS NOT NULL)', 'special')
+            .leftJoin(
+                CalendarSpecialSettingModel,
+                'setting',
+                'setting.calendar_id = parent.calendar_id',
+            )
+            .where('parent.parent_calendar_id = :parentCalendarId', {
+                parentCalendarId,
+            })
+            .orderBy('parent.calendar_id', 'ASC')
+            .getRawMany<{ id: string; special: boolean }>();
+
+        return rows
+            .filter((row) =>
+                kinds.includes(row.special ? 'special' : 'cancellable'),
+            )
+            .map((row) => row.id)
+            .sort();
+    }
+
     async findOneBySpecificDate(params: {
         date: string;
     }): Promise<CalendarDetailsDto | undefined> {

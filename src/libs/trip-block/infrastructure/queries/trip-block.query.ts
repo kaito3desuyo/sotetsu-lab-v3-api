@@ -72,20 +72,26 @@ export class TripBlockQuery {
     }
 
     async findManyByFilter(params: {
-        calendarId: string;
+        calendarIds: string[];
         tripDirection: number;
     }): Promise<TripBlockDetailsDto[]> {
-        const { calendarId, tripDirection } = params;
+        const { calendarIds, tripDirection } = params;
         const models = await this.tripBlockRepository
             .createQueryBuilder('tripBlock')
             .select('tripBlock')
             .innerJoin(
                 'tripBlock.trips',
                 'filterTrip',
-                'filterTrip.calendarId = :calendarId AND filterTrip.tripDirection = :tripDirection',
-                { calendarId, tripDirection },
+                'filterTrip.calendarId IN (:...calendarIds) AND filterTrip.tripDirection = :tripDirection',
+                { calendarIds, tripDirection },
             )
-            .leftJoinAndSelect('tripBlock.trips', 'trips')
+            // 束ねた先のダイヤの列車だけを返す（同じ block にある別ダイヤの列車は返さない）
+            .leftJoinAndSelect(
+                'tripBlock.trips',
+                'trips',
+                'trips.calendarId IN (:...calendarIds)',
+                { calendarIds },
+            )
             .leftJoinAndSelect('trips.times', 'times')
             .leftJoinAndSelect('trips.tripOperationLists', 'tripOperationLists')
             .leftJoinAndSelect('tripOperationLists.operation', 'operation')
@@ -102,10 +108,10 @@ export class TripBlockQuery {
      * 関連を組み立てるため、結合した資源の主キーは常に選ぶ（応答には指定したときだけ出す）。
      */
     async findManyByFilterWithSelection(
-        params: { calendarId: string; tripDirection: number },
+        params: { calendarIds: string[]; tripDirection: number },
         selection: Selection,
     ): Promise<Record<string, unknown>[]> {
-        const { calendarId, tripDirection } = params;
+        const { calendarIds, tripDirection } = params;
         const tree = TRIP_BLOCK_SELECTION_TREE;
 
         const qb = this.tripBlockRepository
@@ -114,10 +120,15 @@ export class TripBlockQuery {
             .innerJoin(
                 'tripBlock.trips',
                 'filterTrip',
-                'filterTrip.calendarId = :calendarId AND filterTrip.tripDirection = :tripDirection',
-                { calendarId, tripDirection },
+                'filterTrip.calendarId IN (:...calendarIds) AND filterTrip.tripDirection = :tripDirection',
+                { calendarIds, tripDirection },
             )
-            .leftJoin('tripBlock.trips', 'trips')
+            .leftJoin(
+                'tripBlock.trips',
+                'trips',
+                'trips.calendarId IN (:...calendarIds)',
+                { calendarIds },
+            )
             .addSelect(selectColumns('trips', tree.relations.trips, selection));
         this.#joinTripRelations(qb, selection);
 

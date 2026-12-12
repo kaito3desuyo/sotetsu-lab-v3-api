@@ -330,3 +330,76 @@ describe('CalendarQuery - findOneBySpecificDate', () => {
         });
     });
 });
+
+describe('CalendarQuery - findChildCalendarIds', () => {
+    function build(rows: { calendarId: string; special: boolean }[]) {
+        const qb: Record<string, AnyMock> = {};
+        for (const m of [
+            'select',
+            'addSelect',
+            'innerJoin',
+            'leftJoin',
+            'where',
+            'andWhere',
+            'orderBy',
+        ]) {
+            qb[m] = vi.fn().mockReturnValue(qb);
+        }
+        qb.getRawMany = vi
+            .fn()
+            .mockResolvedValue(
+                rows.map((r) => ({ id: r.calendarId, special: r.special })),
+            );
+        const parentRepo = { createQueryBuilder: vi.fn().mockReturnValue(qb) };
+        const query = new CalendarQuery(
+            {} as never,
+            {} as never,
+            parentRepo as never,
+            {} as never,
+        );
+        return { qb, query, parentRepo };
+    }
+
+    it('子を calendar_parents から引き、special_settings の有無で運休日つきと臨時に分ける', async () => {
+        const { query, qb } = build([
+            { calendarId: 'a', special: false },
+            { calendarId: 'b', special: true },
+            { calendarId: 'c', special: false },
+        ]);
+
+        expect(
+            await query.findChildCalendarIds({
+                parentCalendarId: 'R',
+                kinds: ['cancellable'],
+            }),
+        ).toEqual(['a', 'c']);
+        expect(
+            await query.findChildCalendarIds({
+                parentCalendarId: 'R',
+                kinds: ['special'],
+            }),
+        ).toEqual(['b']);
+        expect(
+            await query.findChildCalendarIds({
+                parentCalendarId: 'R',
+                kinds: ['special', 'cancellable'],
+            }),
+        ).toEqual(['a', 'b', 'c']);
+        expect(qb.where).toHaveBeenCalledWith(
+            'parent.parent_calendar_id = :parentCalendarId',
+            { parentCalendarId: 'R' },
+        );
+    });
+
+    it('kinds が空なら問い合わせず空', async () => {
+        const { query, parentRepo } = build([]);
+
+        expect(
+            await query.findChildCalendarIds({
+                parentCalendarId: 'R',
+                kinds: [],
+            }),
+        ).toEqual([]);
+        expect(parentRepo.createQueryBuilder).not.toHaveBeenCalled();
+    });
+});

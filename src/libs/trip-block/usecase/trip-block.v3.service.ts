@@ -10,6 +10,7 @@ import { parseSelection } from '../../../core/utils/selection/parse-selection.js
 import { NextOperationPolicy } from '../../operation/domain/next-operation-policy.domain.js';
 import { ItinerarySegmentQuery } from '../../operation/infrastructure/queries/itinerary-segment.query.js';
 import { Trips } from '../../trip/domain/trip.domain.js';
+import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
 import { TripBlock } from '../domain/trip-block.domain.js';
 import { TripBlockCommand } from '../infrastructure/commands/trip-block.command.js';
 import { TripBlockQuery } from '../infrastructure/queries/trip-block.query.js';
@@ -63,6 +64,7 @@ export class TripBlockV3Service {
         private readonly socketSignal: SocketSignal,
         private readonly cdnInvalidation: CdnInvalidation,
         private readonly sharedCache: SharedCache,
+        private readonly calendarQuery: CalendarQuery,
     ) {}
 
     /** そのダイヤの画面の CDN キャッシュと共有キャッシュを捨てる（どちらも reject しない） */
@@ -167,41 +169,70 @@ export class TripBlockV3Service {
      * （docs/adr/0010-v3-include-and-fields.md）。
      */
     async findManyByFilter(params: {
-        calendarId: string;
+        /** 定期を渡すと、その子の運休日つき（と includeSpecials なら臨時）も束ねる */
+        calendarId?: string;
+        /** 渡した id をそのまま使う（子は引かない） */
+        calendarIds?: string[];
+        includeSpecials?: boolean;
         tripDirection: number;
         include?: unknown;
         fields?: unknown;
         bypassCache?: boolean;
     }): Promise<TripBlockDetailsDto[] | Record<string, unknown>[]> {
-        const { calendarId, tripDirection, include, fields, bypassCache } =
-            params;
+        const { tripDirection, include, fields, bypassCache } = params;
         // 不正な要求はキャッシュに触らせない
         const selection = parseSelection(
             { include, fields },
             TRIP_BLOCK_SELECTION_TREE,
         );
+        const calendarIds = await this.#expandCalendarIds(params);
         return this.sharedCache.getOrLoad<
             TripBlockDetailsDto[] | Record<string, unknown>[]
         >({
-            namespace: 'trip-blocks',
+            namespace: 'trip-blocks-v2',
             key: [
-                calendarId,
+                calendarIds.join(','),
                 tripDirection,
                 selectionCacheKey({ include, fields }),
             ],
-            tags: calendarCacheTags([calendarId]),
+            tags: calendarCacheTags(calendarIds),
             bypass: bypassCache,
             load: () =>
                 selection
                     ? this.tripBlockQuery.findManyByFilterWithSelection(
-                          { calendarId, tripDirection },
+                          { calendarIds, tripDirection },
                           selection,
                       )
                     : this.tripBlockQuery.findManyByFilter({
-                          calendarId,
+                          calendarIds,
                           tripDirection,
                       }),
         });
+    }
+
+    /** 取るカレンダーの id を昇順で返す */
+    async #expandCalendarIds(params: {
+        calendarId?: string;
+        calendarIds?: string[];
+        includeSpecials?: boolean;
+    }): Promise<string[]> {
+        const { calendarId, calendarIds, includeSpecials } = params;
+        if (calendarIds) {
+            return [...new Set(calendarIds)].sort();
+        }
+        if (!calendarId) {
+            throw new UseCaseError(
+                'calendarId か calendarIds のどちらかを指定する',
+                { reason: 'calendar_not_specified' },
+            );
+        }
+        const children = await this.calendarQuery.findChildCalendarIds({
+            parentCalendarId: calendarId,
+            kinds: includeSpecials
+                ? ['cancellable', 'special']
+                : ['cancellable'],
+        });
+        return [...new Set([calendarId, ...children])].sort();
     }
 
     /** `include`・`fields` があれば選んだ関連・列だけを返す（docs/adr/0010-v3-include-and-fields.md） */
