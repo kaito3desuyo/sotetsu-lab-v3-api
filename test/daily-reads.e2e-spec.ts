@@ -14,6 +14,9 @@ import { TimetableSnapshotLoader } from '../src/libs/calendar/usecase/timetable-
 import { TripBlockModel } from '../src/libs/trip-block/infrastructure/models/trip-block.model.js';
 import { TripBlockQuery } from '../src/libs/trip-block/infrastructure/queries/trip-block.query.js';
 import { TripBlockV3Service } from '../src/libs/trip-block/usecase/trip-block.v3.service.js';
+import { OperationModel } from '../src/libs/operation/infrastructure/models/operation.model.js';
+import { OperationQuery } from '../src/libs/operation/infrastructure/queries/operation.query.js';
+import { OperationV3Service } from '../src/libs/operation/usecase/operation.v3.service.js';
 import { TripCalendarCommand } from '../src/libs/trip/infrastructure/commands/trip-calendar.command.js';
 
 // 手元の DB だけで動かす。書き込みはすべてロールバックするトランザクションの中
@@ -44,6 +47,7 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
         'calendar_parents',
         'calendar_special_settings',
         'calendar_cancellation_sources',
+        'operations',
     ];
     const countAll = async () =>
         Object.fromEntries(
@@ -187,6 +191,33 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
             for (const id of otherIds) {
                 expect(dayTripIds).toContain(id);
             }
+
+            // operations/active: 臨時の運転日は臨時の運用だけを返し、親の運用は返さない
+            const operationRepository = manager.getRepository(OperationModel);
+            const parentOperation = await operationRepository.save(
+                operationRepository.create({
+                    calendarId: regularId,
+                    operationNumber: 'TEST-PARENT',
+                }),
+            );
+            const specialOperation = await operationRepository.save(
+                operationRepository.create({
+                    calendarId: special.id,
+                    operationNumber: 'TEST-SPECIAL',
+                }),
+            );
+            const operationService = new OperationV3Service(
+                new OperationQuery(operationRepository),
+                {} as never,
+                {} as never,
+                reader,
+            );
+            const active = (await operationService.findManyActive({
+                date: day,
+            })) as { id: string }[];
+            const activeIds = active.map((o) => o.id);
+            expect(activeIds).toContain(specialOperation.id);
+            expect(activeIds).not.toContain(parentOperation.id);
         } finally {
             await queryRunner.rollbackTransaction();
             await queryRunner.release();

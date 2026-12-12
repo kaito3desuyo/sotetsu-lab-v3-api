@@ -46,6 +46,24 @@ export class OperationQuery {
         return OperationsDtoBuilder.buildFromModel(models);
     }
 
+    /** 複数カレンダーの運用をまとめて返す。空なら問い合わせない */
+    async findManyByCalendarIds(params: {
+        calendarIds: string[];
+    }): Promise<OperationDetailsDto[]> {
+        const { calendarIds } = params;
+        if (calendarIds.length === 0) return [];
+
+        const models = await this.operationRepository
+            .createQueryBuilder('operation')
+            .select('operation')
+            .where('operation.calendar_id IN (:...calendarIds)', {
+                calendarIds,
+            })
+            .getMany();
+
+        return OperationsDtoBuilder.buildFromModel(models);
+    }
+
     async findManyBySpecificPeriod(params: {
         start: string;
         end: string;

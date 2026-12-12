@@ -5,6 +5,7 @@ import {
     parseSelection,
 } from '../../../core/utils/selection/parse-selection.js';
 import { serializeSelection } from '../../../core/utils/selection/serialize-selection.js';
+import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { buildOperationCurrentPosition } from './read-models/operation-current-position.read-model.js';
 import { VehicleItineraryReadModel } from './read-models/vehicle-itinerary.read-model.js';
 import { ItinerarySegmentReader } from './itinerary-segment.reader.js';
@@ -14,6 +15,7 @@ import {
     buildNextSegmentCandidates,
     buildOperationItineraryLinks,
 } from './build-operation-itinerary-links.js';
+import type { ItinerarySegment } from '../domain/itinerary-link-rule.domain.js';
 import { NextSegmentCandidateDto } from './dtos/next-segment-candidate.dto.js';
 import { OperationItineraryLinkDto } from './dtos/operation-itinerary-link.dto.js';
 import { OperationCurrentPositionDto } from './dtos/operation-current-position.dto.js';
@@ -36,6 +38,7 @@ export class OperationV3Service {
         private readonly operationQuery: OperationQuery,
         private readonly itinerarySegmentReader: ItinerarySegmentReader,
         private readonly operationCurrentPositionReader: OperationCurrentPositionReader,
+        private readonly dailyTimetableReader: DailyTimetableReader,
     ) {}
 
     findAllGroups(): OperationGroupDto[] {
@@ -53,6 +56,27 @@ export class OperationV3Service {
         const selection = parseFieldsOnly({ include, fields }, tree);
         const result = await this.operationQuery.findManyByCalendarId({
             calendarId,
+        });
+        if (!selection) return result;
+        return result.map((o) => serializeSelection(o, tree, selection));
+    }
+
+    /**
+     * その日の運用（臨時が親を置き換える日は臨時の運用だけ）。
+     * 有効なカレンダーが無ければ空。`fields` の扱いは findManyByCalendarId と同じ。
+     */
+    async findManyActive(params: {
+        date: string;
+        include?: unknown;
+        fields?: unknown;
+    }): Promise<OperationDetailsDto[] | Record<string, unknown>[]> {
+        const { date, include, fields } = params;
+        const tree = OPERATIONS_BY_CALENDAR_SELECTION_TREE;
+        const selection = parseFieldsOnly({ include, fields }, tree);
+        const daily = await this.dailyTimetableReader.resolve(date);
+        if (!daily || daily.operationCalendarIds.length === 0) return [];
+        const result = await this.operationQuery.findManyByCalendarIds({
+            calendarIds: daily.operationCalendarIds,
         });
         if (!selection) return result;
         return result.map((o) => serializeSelection(o, tree, selection));
@@ -182,26 +206,46 @@ export class OperationV3Service {
 
     /** `fields` があれば選んだ項目だけを返す（read-model なので include は受けない。docs/adr/0010-v3-include-and-fields.md） */
     async findManyItineraryLinks(params: {
-        calendarId: string;
+        calendarId?: string;
+        date?: string;
         include?: unknown;
         fields?: unknown;
     }): Promise<OperationItineraryLinkDto[] | Record<string, unknown>[]> {
-        const { calendarId, include, fields } = params;
+        const { calendarId, date, include, fields } = params;
         const tree = OPERATION_ITINERARY_LINK_SELECTION_TREE;
         const selection = parseFieldsOnly({ include, fields }, tree);
 
+        const segments = await this.loadItinerarySegments({
+            calendarId,
+            date,
+        });
         const result = buildOperationItineraryLinks(
-            VehicleItineraryReadModel.create(
-                await this.itinerarySegmentReader.findManyByCalendarId({
-                    calendarId,
-                }),
-            ),
+            VehicleItineraryReadModel.create(segments),
         );
 
         if (!selection) {
             return result;
         }
         return result.map((o) => serializeSelection(o, tree, selection));
+    }
+
+    /** calendarId か date（その日の運用のカレンダー）のどちらかで区間を読む */
+    private async loadItinerarySegments(params: {
+        calendarId?: string;
+        date?: string;
+    }): Promise<ItinerarySegment[]> {
+        const { calendarId, date } = params;
+        if (calendarId !== undefined) {
+            return this.itinerarySegmentReader.findManyByCalendarId({
+                calendarId,
+            });
+        }
+        if (date === undefined) return [];
+        const daily = await this.dailyTimetableReader.resolve(date);
+        if (!daily || daily.operationCalendarIds.length === 0) return [];
+        return this.itinerarySegmentReader.findManyByCalendarIds({
+            calendarIds: daily.operationCalendarIds,
+        });
     }
 
     /**
