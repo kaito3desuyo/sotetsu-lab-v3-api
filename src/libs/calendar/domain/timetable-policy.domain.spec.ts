@@ -390,6 +390,28 @@ describe('TimetablePolicy.updateSpecial', () => {
         expect(changes.tripMoves).toEqual([]);
     });
 
+    it('親を付け替えると、前の親と新しい親の両方を touchedCalendarIds に入れる', () => {
+        const { weekday, holiday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-20']);
+        const changes = TimetablePolicy.updateSpecial(
+            snap({
+                regulars: [weekday, holiday],
+                specials: [sp],
+                cancellables: [],
+                tripCalendarIds: new Map(),
+            }),
+            sp.id.value,
+            { parentCalendarIds: [holiday.id.value] },
+        );
+        expect(changes.touchedCalendarIds).toEqual(
+            expect.arrayContaining([
+                sp.id.value,
+                weekday.id.value,
+                holiday.id.value,
+            ]),
+        );
+    });
+
     it('列車が残る親を外すと、先に置き換える列車から外すよう伝えて拒む', () => {
         const { weekday, holiday } = setup();
         const sp = makeSpecial([weekday, holiday], ['2027-03-22']);

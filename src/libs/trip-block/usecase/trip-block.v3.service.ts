@@ -221,7 +221,7 @@ export class TripBlockV3Service {
             { include, fields },
             TRIP_BLOCK_SELECTION_TREE,
         );
-        const calendarIds = await this.#expandCalendarIds(params);
+        const calendarIds = await this.#expandCalendarIds(params, bypassCache);
         return this.sharedCache.getOrLoad<
             TripBlockDetailsDto[] | Record<string, unknown>[]
         >({
@@ -247,11 +247,14 @@ export class TripBlockV3Service {
     }
 
     /** 取るカレンダーの id を昇順で返す */
-    async #expandCalendarIds(params: {
-        calendarId?: string;
-        calendarIds?: string[];
-        includeSpecials?: boolean;
-    }): Promise<string[]> {
+    async #expandCalendarIds(
+        params: {
+            calendarId?: string;
+            calendarIds?: string[];
+            includeSpecials?: boolean;
+        },
+        bypassCache?: boolean,
+    ): Promise<string[]> {
         const { calendarId, calendarIds, includeSpecials } = params;
         if (calendarIds) {
             return [...new Set(calendarIds)].sort();
@@ -270,6 +273,7 @@ export class TripBlockV3Service {
             namespace: 'calendar-children',
             key: [calendarId, kinds.join(',')],
             tags: calendarCacheTags([calendarId]),
+            bypass: bypassCache,
             load: () =>
                 this.calendarQuery.findChildCalendarIds({
                     parentCalendarId: calendarId,

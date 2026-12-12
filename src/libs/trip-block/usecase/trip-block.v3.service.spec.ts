@@ -237,6 +237,18 @@ describe('TripBlockV3Service - findManyByFilter', () => {
         expect(callsOf('trip-blocks-v2')[0].key).toEqual(['R,S', 0, '']);
     });
 
+    it('bypassCache を子の一覧の getOrLoad にも渡す', async () => {
+        mockTripBlockQuery.findManyByFilter.mockResolvedValue([]);
+
+        await service.findManyByFilter({
+            calendarId: 'R',
+            tripDirection: 0,
+            bypassCache: true,
+        });
+
+        expect(callsOf('calendar-children')[0].bypass).toBe(true);
+    });
+
     it('calendarId も calendarIds も無ければ UseCaseError', async () => {
         await expect(
             service.findManyByFilter({ tripDirection: 0 }),

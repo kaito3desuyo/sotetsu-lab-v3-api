@@ -44,6 +44,8 @@ interface TripAssign {
 interface Work {
     snapshot: TimetableSnapshot;
     before: Map<string, string>;
+    /** 書き込み前の臨時の親（付け替えで外れた親のキャッシュも捨てるため） */
+    beforeParentIds: Map<string, string[]>;
     specials: Map<string, SpecialCalendar>;
     deletedSpecialIds: Set<string>;
     tripAssign: Map<string, TripAssign>;
@@ -114,6 +116,9 @@ function begin(snapshot: TimetableSnapshot): Work {
     return {
         snapshot,
         before,
+        beforeParentIds: new Map(
+            snapshot.specials.map((s) => [s.id.value, [...s.props.parentIds]]),
+        ),
         specials: new Map(snapshot.specials.map((s) => [s.id.value, s])),
         deletedSpecialIds: new Set(),
         tripAssign,
@@ -320,6 +325,10 @@ function finalize(
         touched.add(c.id.value);
         if (c instanceof SpecialCalendar) {
             for (const p of c.props.parentIds) touched.add(p);
+            // 付け替えで外れた前の親も捨てる（親ごとの子の一覧のキャッシュに残らないように）
+            for (const p of work.beforeParentIds.get(c.id.value) ?? []) {
+                touched.add(p);
+            }
         } else if (c instanceof CancellableCalendar) {
             touched.add(c.props.parentId);
             for (const sid of c.props.sourceSpecialIds) touched.add(sid);
