@@ -68,3 +68,4 @@
 
 - `PUT /v3/special-timetables/:id/replaced-trips` で列車を運休日つきへ付け替えると、`calendar_id = <親の定期>` で引く今の読み取りは、その列車をすべての日で出さなくなる。子を見て引く読み取りは API 3 で足す。
 - API 3 が出るまで、本番では replaced-trips を呼ばない。
+    - この制約は、ADR-0026（API 3）で解けた。
