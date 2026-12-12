@@ -104,6 +104,40 @@ interface SpecialDerived {
     operatingDates: string[];
 }
 
+function assertReplaceSingleParent(
+    mode: OperationMode,
+    parentIds: readonly string[],
+    calendarId: string | null,
+): void {
+    if (mode === 'replace' && parentIds.length > 1) {
+        throw new UseCaseError('置き換えの臨時の親は 1 つだけです', {
+            calendarId,
+            parentIds,
+        });
+    }
+}
+
+/** 昇順にそろえた運転日を返す。重複があれば拒む */
+function sortedUniqueDates(
+    dates: readonly string[],
+    calendarId: string | null,
+): string[] {
+    const sorted = [...dates].sort();
+    for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i] === sorted[i - 1]) {
+            throw new UseCaseError('運転日が重なっています', {
+                calendarId,
+                date: sorted[i],
+            });
+        }
+    }
+    return sorted;
+}
+
+function rowsFromDates(sorted: readonly string[]): CalendarDateRow[] {
+    return sorted.map((date) => ({ date, exceptionType: 1 as const }));
+}
+
 function deriveSpecial(
     serviceId: string | null,
     input: SpecialInput,
@@ -130,21 +164,12 @@ function deriveSpecial(
             serviceId,
         });
     }
-    if (operationMode === 'replace' && parents.length > 1) {
-        throw new UseCaseError('置き換えの臨時の親は 1 つだけです', {
-            calendarId,
-            parentIds: parents.map((p) => p.id.value),
-        });
-    }
-    const sorted = [...operatingDates].sort();
-    for (let i = 1; i < sorted.length; i++) {
-        if (sorted[i] === sorted[i - 1]) {
-            throw new UseCaseError('運転日が重なっています', {
-                calendarId,
-                date: sorted[i],
-            });
-        }
-    }
+    assertReplaceSingleParent(
+        operationMode,
+        parents.map((p) => p.id.value),
+        calendarId,
+    );
+    const sorted = sortedUniqueDates(operatingDates, calendarId);
 
     const starts = parents.map((p) => p.props.rule.startDate);
     const ends = parents.map((p) => p.props.rule.endDate);
@@ -164,7 +189,7 @@ function deriveSpecial(
     return {
         parentIds: parents.map((p) => p.id.value),
         rule: { ...ALL_FALSE_WEEKDAYS, startDate, endDate },
-        rows: sorted.map((date) => ({ date, exceptionType: 1 as const })),
+        rows: rowsFromDates(sorted),
         operatingDates: sorted,
     };
 }
@@ -217,31 +242,19 @@ export class SpecialCalendar extends Calendar<SpecialCalendarProps> {
         };
         // 親を渡されなければ親の期間は変わらないので、親の検査は渡されたときだけ行う
         if (patch.parents === undefined) {
-            if (
-                next.operationMode === 'replace' &&
-                this._props.parentIds.length > 1
-            ) {
-                throw new UseCaseError('置き換えの臨時の親は 1 つだけです', {
-                    calendarId: this.id.value,
-                    parentIds: this._props.parentIds,
-                });
-            }
-            const sorted = [...next.operatingDates].sort();
-            for (let i = 1; i < sorted.length; i++) {
-                if (sorted[i] === sorted[i - 1]) {
-                    throw new UseCaseError('運転日が重なっています', {
-                        calendarId: this.id.value,
-                        date: sorted[i],
-                    });
-                }
-            }
+            assertReplaceSingleParent(
+                next.operationMode,
+                this._props.parentIds,
+                this.id.value,
+            );
+            const sorted = sortedUniqueDates(
+                next.operatingDates,
+                this.id.value,
+            );
             this._props.calendarName = next.calendarName;
             this._props.operationMode = next.operationMode;
             this._props.operatingDates = sorted;
-            this._props.rows = sorted.map((date) => ({
-                date,
-                exceptionType: 1 as const,
-            }));
+            this._props.rows = rowsFromDates(sorted);
             return;
         }
         const d = deriveSpecial(

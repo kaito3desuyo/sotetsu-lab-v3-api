@@ -142,6 +142,15 @@ describe('SpecialCalendar.create', () => {
         expect(s.props.rule.endDate).toBeNull();
     });
 
+    it('親 2 つの append を update で replace にすると拒む', () => {
+        const p2 = regular('平日', weekdayRule('2027-03-01', '2027-03-31'));
+        const s = SpecialCalendar.create({ ...base, parents: [parent, p2] });
+        expect(() => s.update({ operationMode: 'replace' })).toThrow(
+            UseCaseError,
+        );
+        expect(s.props.operationMode).toBe('append');
+    });
+
     it('update で運転日を変えると rows が変わる。検査も同じ', () => {
         const s = SpecialCalendar.create(base);
         s.update({ operatingDates: ['2027-03-27'] });
