@@ -7,6 +7,7 @@ import { calendarCacheTags } from '../../../core/modules/cdn-invalidation/cache-
 import { selectionCacheKey } from '../../../core/modules/shared-cache/bypass.js';
 import { SocketSignal } from '../../../core/modules/socket-signal/socket-signal.js';
 import { ItinerarySegmentQuery } from '../../operation/infrastructure/queries/itinerary-segment.query.js';
+import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
 import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
 import { TripBlockCommand } from '../infrastructure/commands/trip-block.command.js';
 import { TripBlockQuery } from '../infrastructure/queries/trip-block.query.js';
@@ -35,6 +36,10 @@ const mockSharedCache = {
 
 const mockCalendarQuery = {
     findChildCalendarIds: vi.fn() as AnyMock,
+};
+
+const mockOperationQuery = {
+    findCalendarIdByOperationIds: vi.fn(async () => []) as AnyMock,
 };
 
 const mockTripBlockQuery = {
@@ -75,6 +80,7 @@ describe('TripBlockV3Service - findManyByFilter', () => {
                 },
                 { provide: SharedCache, useValue: mockSharedCache },
                 { provide: CalendarQuery, useValue: mockCalendarQuery },
+                { provide: OperationQuery, useValue: mockOperationQuery },
             ],
         }).compile();
         service = module.get(TripBlockV3Service);
@@ -334,6 +340,7 @@ describe('TripBlockV3Service - findOneById の include・fields', () => {
                 },
                 { provide: SharedCache, useValue: mockSharedCache },
                 { provide: CalendarQuery, useValue: mockCalendarQuery },
+                { provide: OperationQuery, useValue: mockOperationQuery },
             ],
         }).compile();
         service = module.get(TripBlockV3Service);
@@ -414,6 +421,7 @@ describe('TripBlockV3Service - 次の運用の検め', () => {
                 },
                 { provide: SharedCache, useValue: mockSharedCache },
                 { provide: CalendarQuery, useValue: mockCalendarQuery },
+                { provide: OperationQuery, useValue: mockOperationQuery },
             ],
         }).compile();
         service = module.get(TripBlockV3Service);
@@ -672,6 +680,7 @@ describe('TripBlockV3Service - 保存を socket に知らせる', () => {
                 },
                 { provide: SharedCache, useValue: mockSharedCache },
                 { provide: CalendarQuery, useValue: mockCalendarQuery },
+                { provide: OperationQuery, useValue: mockOperationQuery },
             ],
         }).compile();
         service = module.get(TripBlockV3Service);
@@ -788,7 +797,11 @@ describe('TripBlockV3Service - 保存を socket に知らせる', () => {
 describe('TripBlockV3Service - 書き込みで画面の CDN キャッシュを捨てる', () => {
     let service: TripBlockV3Service;
 
-    afterEach(() => vi.restoreAllMocks());
+    afterEach(() => {
+        vi.restoreAllMocks();
+        mockOperationQuery.findCalendarIdByOperationIds.mockReset();
+        mockOperationQuery.findCalendarIdByOperationIds.mockResolvedValue([]);
+    });
 
     beforeEach(async () => {
         vi.clearAllMocks();
@@ -813,6 +826,7 @@ describe('TripBlockV3Service - 書き込みで画面の CDN キャッシュを�
                 },
                 { provide: SharedCache, useValue: mockSharedCache },
                 { provide: CalendarQuery, useValue: mockCalendarQuery },
+                { provide: OperationQuery, useValue: mockOperationQuery },
             ],
         }).compile();
         service = module.get(TripBlockV3Service);
@@ -935,6 +949,66 @@ describe('TripBlockV3Service - 書き込みで画面の CDN キャッシュを�
         expect(
             mockTripBlockQuery.findOneTripBlockByTripBlockId,
         ).toHaveBeenCalledTimes(1);
+    });
+
+    it('replaceOneTripBlock は列車に張った運用の臨時のダイヤも、列車のダイヤと一緒に捨てる', async () => {
+        mockTripBlockQuery.findOneTripBlockByTripBlockId.mockResolvedValue({
+            trips: [{ calendarId: 'cal-r', tripOperationLists: [] }],
+        });
+        mockOperationQuery.findCalendarIdByOperationIds.mockImplementation(
+            async ({ operationIds }: { operationIds: string[] }) =>
+                operationIds.map((operationId) => ({
+                    operationId,
+                    calendarId: 'cal-s',
+                    tripCalendarId: 'cal-r',
+                })),
+        );
+        vi.spyOn(TripBlockDomainBuilder, 'buildFromReplaceDto').mockReturnValue(
+            {} as never,
+        );
+        mockTripBlockCommand.replaceOneTripBlockByDomain.mockResolvedValue({});
+        await service.replaceOneTripBlock({
+            id: 'blk',
+            dto: {
+                trips: [
+                    {
+                        calendarId: 'cal-r',
+                        tripOperationLists: [{ operationId: 'op-s' }],
+                    },
+                ],
+            } as never,
+        });
+        expect(tagsOf()).toEqual(['calendar:cal-r', 'calendar:cal-s']);
+    });
+
+    it('replaceOneTripBlock は外した古い結び付きの運用のダイヤも捨てる', async () => {
+        mockTripBlockQuery.findOneTripBlockByTripBlockId.mockResolvedValue({
+            trips: [
+                {
+                    calendarId: 'cal-r',
+                    tripOperationLists: [{ id: 'l1', operationId: 'op-old' }],
+                },
+            ],
+        });
+        mockOperationQuery.findCalendarIdByOperationIds.mockImplementation(
+            async ({ operationIds }: { operationIds: string[] }) =>
+                operationIds.map((operationId) => ({
+                    operationId,
+                    calendarId: 'cal-old-op',
+                    tripCalendarId: 'cal-r',
+                })),
+        );
+        vi.spyOn(TripBlockDomainBuilder, 'buildFromReplaceDto').mockReturnValue(
+            {} as never,
+        );
+        mockTripBlockCommand.replaceOneTripBlockByDomain.mockResolvedValue({});
+        await service.replaceOneTripBlock({
+            id: 'blk',
+            dto: {
+                trips: [{ calendarId: 'cal-r', tripOperationLists: [] }],
+            } as never,
+        });
+        expect(tagsOf()).toEqual(['calendar:cal-old-op', 'calendar:cal-r']);
     });
 
     it('replaceOneTripBlock は書き換え前の block が無くても dto の calendarId で捨てる', async () => {

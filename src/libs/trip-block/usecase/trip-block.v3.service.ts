@@ -8,6 +8,7 @@ import { secondsOfServiceDay } from '../../../core/utils/datetime.js';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { parseSelection } from '../../../core/utils/selection/parse-selection.js';
 import { NextOperationPolicy } from '../../operation/domain/next-operation-policy.domain.js';
+import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
 import { ItinerarySegmentQuery } from '../../operation/infrastructure/queries/itinerary-segment.query.js';
 import { Trips } from '../../trip/domain/trip.domain.js';
 import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
@@ -65,6 +66,7 @@ export class TripBlockV3Service {
         private readonly cdnInvalidation: CdnInvalidation,
         private readonly sharedCache: SharedCache,
         private readonly calendarQuery: CalendarQuery,
+        private readonly operationQuery: OperationQuery,
     ) {}
 
     /** そのダイヤの画面の CDN キャッシュと共有キャッシュを捨てる（どちらも reject しない） */
@@ -76,6 +78,34 @@ export class TripBlockV3Service {
             this.cdnInvalidation.invalidate({ tags }),
             this.sharedCache.invalidate({ tags }),
         ]);
+    }
+
+    /**
+     * 列車に張った運用のダイヤの id を引く（臨時の運用が定期の列車を持つため、運用のダイヤのキャッシュも捨てる）。
+     * 引けなくても書き込みは失敗させない
+     */
+    async #linkedOperationCalendarIds(
+        trips: readonly {
+            tripOperationLists?: readonly { operationId: string }[];
+        }[],
+    ): Promise<string[]> {
+        const operationIds = [
+            ...new Set(
+                trips.flatMap((t) =>
+                    (t.tripOperationLists ?? []).map((o) => o.operationId),
+                ),
+            ),
+        ].filter((id) => !!id);
+        if (operationIds.length === 0) return [];
+        try {
+            const found =
+                await this.operationQuery.findCalendarIdByOperationIds({
+                    operationIds,
+                });
+            return [...new Set(found.map((o) => o.calendarId))];
+        } catch {
+            return [];
+        }
     }
 
     /**
@@ -260,10 +290,14 @@ export class TripBlockV3Service {
         );
         const domains = TripBlocksDomainBuilder.buildFromCreateDto(dtos);
         const result = await this.tripBlockCommand.bulkCreate(domains);
+        const linked = await this.#linkedOperationCalendarIds(
+            dtos.flatMap((o) => o.trips),
+        );
         await Promise.all([
-            this.#invalidateCalendars(
-                dtos.flatMap((o) => o.trips).map((t) => t.calendarId),
-            ),
+            this.#invalidateCalendars([
+                ...dtos.flatMap((o) => o.trips).map((t) => t.calendarId),
+                ...linked,
+            ]),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
         return result;
@@ -294,16 +328,23 @@ export class TripBlockV3Service {
             dto.trips.map(() => id),
             removedIds,
         );
+        // 書き換える前の運用のダイヤ（張り替えで消える結び付きの分）
+        const oldLinked = await this.#linkedOperationCalendarIds(
+            current?.trips ?? [],
+        );
         const domain = TripBlockDomainBuilder.buildFromReplaceDto({
             ...dto,
             id,
         });
         const result =
             await this.tripBlockCommand.replaceOneTripBlockByDomain(domain);
+        const newLinked = await this.#linkedOperationCalendarIds(dto.trips);
         await Promise.all([
             this.#invalidateCalendars([
                 ...(current?.trips ?? []).map((t) => t.calendarId),
                 ...dto.trips.map((t) => t.calendarId),
+                ...oldLinked,
+                ...newLinked,
             ]),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
@@ -335,6 +376,11 @@ export class TripBlockV3Service {
         // from は dto.tripId の列車を含む block として引いているので、列車は必ずある
         const trip = tripBlock.from.getTripByTripId(dto.tripId)!;
 
+        const linked = await this.#linkedOperationCalendarIds([
+            ...(tripBlockDto.from.trips ?? []),
+            ...(tripBlockDto.to.trips ?? []),
+        ]);
+
         tripBlock.from.removeTrip(trip);
         tripBlock.to.addTrip(trip);
 
@@ -349,12 +395,13 @@ export class TripBlockV3Service {
         }
 
         await Promise.all([
-            this.#invalidateCalendars(
-                [
+            this.#invalidateCalendars([
+                ...[
                     ...(tripBlockDto.from.trips ?? []),
                     ...(tripBlockDto.to.trips ?? []),
                 ].map((t) => t.calendarId),
-            ),
+                ...linked,
+            ]),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
         return result;
@@ -381,6 +428,10 @@ export class TripBlockV3Service {
         if (!trip) {
             throw new NotFoundException('Trip is not include this TripBlock.');
         }
+
+        const linked = await this.#linkedOperationCalendarIds(
+            tripBlockDto.trips ?? [],
+        );
 
         tripBlock.removeTrip(trip);
 
@@ -413,9 +464,10 @@ export class TripBlockV3Service {
         }
 
         await Promise.all([
-            this.#invalidateCalendars(
-                (tripBlockDto.trips ?? []).map((t) => t.calendarId),
-            ),
+            this.#invalidateCalendars([
+                ...(tripBlockDto.trips ?? []).map((t) => t.calendarId),
+                ...linked,
+            ]),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
         return result;
