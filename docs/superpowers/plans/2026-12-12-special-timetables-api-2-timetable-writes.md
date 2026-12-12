@@ -1,10 +1,10 @@
-# 臨時ダイヤ API 段 2: ダイヤ集約と臨時ダイヤの書き込み Implementation Plan
+# 臨時ダイヤ API 段 2: カレンダーの集約と臨時ダイヤの書き込み Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** `Timetable` 集約で不変条件を守りながら、臨時ダイヤの作成・変更・削除・運転日・置き換える定期列車を書き込めるようにし、既存の calendar_dates の書き込みも集約を通す。
+**Goal:** カレンダー 1 行を集約ルートにし、カレンダーをまたぐ決まりをドメインサービス `TimetableService` で守りながら、臨時ダイヤの作成・変更・削除・運転日・置き換える定期列車を書き込めるようにする。既存の calendar_dates の書き込みもこのサービスを通す。
 
-**Architecture:** `Timetable` は「定期ダイヤの集まり＋その子（臨時・運休日つき）」を 1 つのトランザクションで読み込み、メモリ上で直し、リポジトリが読み込んだときとの差分を書き戻す。臨時は親を複数持てるので、集約は 1 つの定期ではなく、書き込みに関わる定期すべてを閉包で読む。運休日つきの calendar_dates は、親の行と「結んだ臨時の運転日」から純粋関数で毎回作り直す。
+**Architecture:** 集約は `Calendar`（ルート＝`calendars` の 1 行）で、`RegularCalendar`・`SpecialCalendar`・`CancellableCalendar` が継承する。calendar_dates とサブテーブルの行は持ち主のカレンダーの集約に入る。`CalendarRepository` が 1 件ずつ読み書きし、`TimetableService` が 1 トランザクションの中で、関わるカレンダーを読み、決まりを確かめ、運休日つきを作り直し、列車を付け替え、まとめて保存する。運休日つきの calendar_dates は、親の行と「結んだ臨時の運転日」から純粋関数で毎回作り直す。
 
 **Tech Stack:** NestJS 12・TypeORM 1.x・PostgreSQL・Vitest
 
@@ -24,7 +24,7 @@ API 1（#235・マージ済み）の次。API 3（子を束ねた取得・`calen
 
 ## 計画で決めたこと（Ruling）
 
-1. **集約の範囲:** spec の「定期 1 つとその子」は、臨時が親を複数持てる（spec 2.1）ので 1 つの定期に収まらない。`Timetable` は、書き込みに関わる定期の id から出発し、それらを親に持つ臨時、その臨時のほかの親、を閉包で読み、その定期すべての運休日つきも読む。読み込むときに定期の行を `FOR UPDATE` で押さえ、同じ定期への書き込みを直列にする
+1. **集約とロック（2026-12-12 ユーザーと決めた）:** 集約ルートはカレンダー 1 行。臨時が親を複数持てるので、「定期 1 つとその子」を 1 つの集約にはしない。またぐ決まりは `TimetableService` で守る。同時の書き込みは、書き込みに関わる定期の行を `FOR UPDATE` で押さえて直列にする（臨時・運休日つきは必ず定期を親に持つので、定期を押さえれば足りる）
 2. **`calendar-date:<日付>` のタグは作らない（spec 3.1 を変える）:** 日付で開くダイヤグラム（client 4）は、その日に有効なカレンダーすべての `calendar:<id>` を付ける。その日の定期は必ず含まれる。臨時・運休日つきを書き換えたら、それ自身と親の定期の `calendar:<id>` を失効させれば、運転日を足した日のページも、外した日のページも、その日の定期のタグで捨てられる。190 日分の日付のタグを送らずに済む（失効は 1 回の書き込みで数本）。親のタグを捨てると親の時刻表のページも捨てるが、書き込みはまれなので構わない
 3. **手で入れる運休日（`PUT /v3/trips/:id/removed-dates`）と、置き換え（replace）の運用のコピーは段 2b に回す:** 運用を書く口がそもそも無く、置き換えのコピーは、定期の列車に臨時の運用の trip_operation_lists を足す。今の client の編集画面は列車 1 本に区間を 1 つしか持てず、保存のたびに作り直すので、足した区間を消してしまう（落とし穴は memory の臨時列車の設計にある）。花博に要るのは「追加」と「持たない」で、どちらも運用は SQL で入れられる。この段では `operation_mode` に `replace` を保存でき、同じ日に replace が 2 つ重なるのを拒むところまで入れる
 4. **運休日つきは「親＋結んだ臨時の集まり」で 1 つ:** spec 3.4 の 2「同じ親・同じ運休日の集まりは 1 つ」を、手の運休日が無いこの段では「同じ親・同じ臨時の集まり」と同じに読む。名前は `<親の名前>（<臨時の名前を「・」で結ぶ>の日は運休）`
@@ -46,9 +46,9 @@ API 1（#235・マージ済み）の次。API 3（子を束ねた取得・`calen
 ## Review Focus
 
 1. 祝日に土休日ダイヤが type1 を持つ日（平日の曜日）に臨時が走る → その土休日ダイヤの運休日つきには、その日の type1 を写さず、行を置かないことで運休にする（Task 1）
-2. 臨時の運転日を 1 日外す → その日だけ、結んだ運休日つきの運休が消え、列車は元どおり走る（Task 3・Task 6 の e2e）
-3. 1 本の定期列車を 2 つの臨時が置き換える → 運休日つきは 1 つで、運休日は 2 つの運転日を合わせたもの。片方の臨時を消すと、もう片方だけの運休日つきに移る（Task 3）
-4. 置き換える列車の指定を空にする → 列車は親の定期に戻り、空になった運休日つきは消える（Task 3・Task 6）
+2. 臨時の運転日を 1 日外す → その日だけ、結んだ運休日つきの運休が消え、列車は元どおり走る（Task 4）
+3. 1 本の定期列車を 2 つの臨時が置き換える → 運休日つきは 1 つで、運休日は 2 つの運転日を合わせたもの。片方の臨時を消すと、もう片方だけの運休日つきに移る（Task 4）
+4. 置き換える列車の指定を空にする → 列車は親の定期に戻り、空になった運休日つきは消える（Task 4）
 5. `POST /v3/calendar-dates` で運休日つき・臨時に直接書く → 422。定期に書く → 子の運休日つきにも同じトランザクションで写る（Task 5）
 
 ---
@@ -74,71 +74,82 @@ API 1（#235・マージ済み）の次。API 3（子を束ねた取得・`calen
 - [ ] **Step 4: 通るのを見る**
 - [ ] **Step 5: コミット** — `feat: :sparkles: カレンダーの有効判定と運休日つきの日付を作る関数を足す`
 
-### Task 2: 種類ごとのカレンダーのクラス
+### Task 2: カレンダーの集約（`Calendar` と 3 つの種類）
 
 **Files:**
-- Create: `src/libs/calendar/domain/regular-calendar.domain.ts`・`special-calendar.domain.ts`・`cancellable-calendar.domain.ts`（spec はそれぞれの `.spec.ts`）
+- Create: `src/libs/calendar/domain/calendar.domain.ts`（`Calendar` と 3 つの種類を 1 ファイルに。長くなったら種類ごとに分けてよい）・`calendar.domain.spec.ts`
 
 **Interfaces:**
 - Consumes: Task 1
-- Produces（どれも `Entity` を継承。id は `UniqueEntityId`。新しく作るものは id を作る）:
-  - `RegularCalendar`: `props { serviceId; calendarName; rule: CalendarRule; rows: CalendarDateRow[] }`。`isActiveOn(date)`・`replaceRows(rows)`
-  - `SpecialCalendar`: `props { serviceId; calendarName; parentIds: string[]; operationMode: OperationMode; operatingDates: string[]（昇順・重複なし）; operationNumbers: string[]（読み込んだときの値・この段では書かない） }`。`static create(...)` は parentIds が空・operatingDates の重複・replace で親が 2 つ以上を `UseCaseError` で拒む。`rule` は曜日すべて false と、`derivePeriod(parents: RegularCalendar[])` で求めた期間。`toRows(): CalendarDateRow[]`（type1 のみ）
-  - `CancellableCalendar`: `props { serviceId; calendarName; parentId; sourceSpecialIds: string[]（昇順）; rule; rows }`。`static createFor(parent: RegularCalendar, sources: SpecialCalendar[])`・`rebuild(parent, sources)`（Task 1 の関数で rows を作り直し、名前も Ruling 4 の形に直す）・`sourceKey(): string`（`parentId` と sourceSpecialIds を `|` で結ぶ）
+- Produces（ルートは `AggregatedRoot` を継承。id は `UniqueEntityId`。新しく作るものは id を作る）:
+  - `abstract class Calendar`: 共通の props `{ serviceId: string; calendarName: string; rule: CalendarRule; rows: CalendarDateRow[] }`。`abstract readonly kind: CalendarKind`。`isActiveOn(date): boolean`（Task 1 の `isActiveOn`）
+  - `RegularCalendar extends Calendar`: `replaceRows(rows: CalendarDateRow[]): void`（同じ日の行が 2 つあれば `UseCaseError`）
+  - `SpecialCalendar extends Calendar`: 追加の props `{ parentIds: string[]; operationMode: OperationMode; operatingDates: string[]（昇順・重複なし） }`。`static create(input: { serviceId; calendarName; parents: RegularCalendar[]; operationMode; operatingDates })` — parents が空・親どうしで serviceId が違う・operatingDates の重複・replace で親が 2 つ以上を `UseCaseError` で拒む。rule は曜日すべて false と、親の期間を合わせた範囲（開始は最小、終わりは最大、どれかが null なら null）。rows は operatingDates の type1。`update(patch: Partial<{ calendarName; parents: RegularCalendar[]; operationMode; operatingDates }>)` も同じ検査をし、rule と rows を作り直す
+  - `CancellableCalendar extends Calendar`: 追加の props `{ parentId: string; sourceSpecialIds: string[]（昇順） }`。`static createFor(parent: RegularCalendar, sources: SpecialCalendar[])`・`rebuild(parent: RegularCalendar, sources: SpecialCalendar[])` — rule は親の写し、rows は `buildCancellableRows`（運休日は sources の運転日の和）、名前は Ruling 4 の形。`sourceKey(): string`（`parentId` と sourceSpecialIds を `|` で結ぶ）
 
-- [ ] **Step 1: spec を書く** — 各 `create` の拒否、`derivePeriod`（2 つの親の 2027-03-13〜null と 2027-03-13〜2027-09-30 → 開始 2027-03-13・終わり null）、`rebuild` で名前と rows が変わること
+- [ ] **Step 1: spec を書く**
+  - `SpecialCalendar.create` の拒否 4 つ。期間: 親 2 つ（2027-03-13〜null と 2027-03-13〜2027-09-30）→ 開始 2027-03-13・終わり null
+  - `update` で運転日を変えると rows が変わる
+  - `CancellableCalendar.rebuild` で sources が増えると rows と名前が変わる。Review Focus 1（祝日の type1 の日に運休）をここでも 1 本
 - [ ] **Step 2〜4: 落ちる → 実装 → 通る**（`npx vitest run src/libs/calendar/domain`）
-- [ ] **Step 5: コミット** — `feat: :sparkles: 定期・臨時・運休日つきのカレンダーのクラスを足す`
+- [ ] **Step 5: コミット** — `feat: :sparkles: カレンダーを集約ルートにして定期・臨時・運休日つきのクラスを足す`
 
-### Task 3: `Timetable` 集約
+### Task 3: `CalendarRepository` と e2e
 
 **Files:**
-- Create: `src/libs/calendar/domain/timetable.domain.ts`・`timetable.domain.spec.ts`
+- Create: `src/libs/calendar/infrastructure/repositories/calendar.repository.ts`・`calendar.repository.spec.ts`
+- Create: `test/calendar-repository.e2e-spec.ts`
+- Modify: `src/libs/calendar/calendar.libs.module.ts`（provider と export）
 
 **Interfaces:**
-- Consumes: Task 1・2
-- Produces:
-  - `Timetable extends AggregatedRoot`。`static reconstruct(props: { regulars: RegularCalendar[]; specials: SpecialCalendar[]; cancellables: CancellableCalendar[]; tripCalendarIds: Map<string, string>（集約が動かしうる列車の id → 今の calendarId） })`
-  - `addSpecial(input: { calendarName; parentIds; operationMode; operatingDates }): SpecialCalendar`
-  - `updateSpecial(id, patch: Partial<{ calendarName; parentIds; operationMode; operatingDates }>): void`
-  - `removeSpecial(id, usage: { tripCount: number; operationCount: number }): void` — どちらかが 1 以上なら拒否。結んだ運休日つきから外し、運休日つきを作り直す
-  - `setReplacedTrips(specialId, tripIds: string[]): void` — 指定の列車は「その列車の親の定期 ＋ 今結んでいる臨時 ＋ この臨時」の運休日つきへ、外れた列車は「この臨時を除いた集まり」の運休日つき（空なら親の定期）へ移す。列車の今の calendarId が、集約が読んだ定期・運休日つきでなければ拒否（臨時の列車は置き換えの対象にできない）
-  - `replaceRegularRows(regularId, rows: CalendarDateRow[]): void`
-  - 上のどれも、最後に `#enforce()` を通す: 運転日がどの親でも有効でない日を拒否／replace が同じ日に 2 つ有効なら拒否／append どうしで同じ日に同じ運用番号なら拒否／運休日つきを全部作り直し、列車が 0 本のものを消す
-  - 読み出し: `regulars`・`specials`・`cancellables`・`tripCalendarIds`（どれも読み取り専用の配列か Map）、`touchedCalendarIds(): string[]`（作った・直した・消したカレンダーと、その親。Task 4 が差分と失効に使う）
+- Consumes: Task 2
+- Produces（どれも呼び出し側の `EntityManager` で動く。`UserCommand.save(user, manager)` と同じ形）:
+  - `findById(manager: EntityManager, id: string, options?: { lock?: boolean }): Promise<Calendar | null>` — calendars の行と、その calendar_dates・自分の `calendar_parents`・`calendar_special_settings`・`calendar_cancellation_sources` の行を読み、ADR-0024 の見分け方で種類のクラスを作る。`lock` なら calendars の行を `setLock('pessimistic_write')` で読む
+  - `findManyByIds(manager, ids: string[], options?: { lock?: boolean }): Promise<Calendar[]>`
+  - `findChildren(manager, regularId: string): Promise<{ specials: SpecialCalendar[]; cancellables: CancellableCalendar[] }>` — その定期を親に持つもの
+  - `findSpecialsActiveOn(manager, dates: string[]): Promise<SpecialCalendar[]>` — どれかの日に type1 を持つ臨時（運用番号のぶつかり・replace の重なりを見るため）
+  - `findOperationNumbers(manager, calendarIds: string[]): Promise<Map<string, string[]>>`
+  - `countUsage(manager, calendarId: string): Promise<{ tripCount: number; operationCount: number }>`
+  - `save(manager, calendar: Calendar): Promise<void>` — 無ければ作り、あれば calendars の行を直す。calendar_dates と自分のサブテーブルの行は、読み込んだときと比べて足し・消す（運休日つきの calendar_dates は消して入れ直してよい）
+  - `delete(manager, calendar: Calendar): Promise<void>` — 子の行（calendar_dates・自分のサブテーブルの行）を先に消してから calendars の行を消す
 
-- [ ] **Step 1: spec を書く**（Review Focus 2・3・4 をここで固める）
-  - 平日・土休日を親に持つ臨時 1 つで、土休日の列車 A と平日の列車 B を置き換える → 運休日つきは親ごとに 2 つ、それぞれの rows は運転日のうちその親が有効な日だけ
-  - 運転日を 1 日外す → 両方の運休日つきの rows からその日が消える
-  - 2 つの臨時が同じ列車 A を置き換える → 運休日つきは 1 つ、sourceSpecialIds は 2 つ、運休日は 2 つの運転日の和。片方を `removeSpecial` → A はもう片方だけの運休日つきへ移り、古い運休日つきは消える
-  - `setReplacedTrips(id, [])` → 列車は親の定期へ戻り、運休日つきは消える
-  - どの親でも有効でない日を運転日にする → `UseCaseError`
-  - replace の臨時 2 つが同じ日に有効 → `UseCaseError`。append の臨時 2 つが同じ日に同じ運用番号 → `UseCaseError`
-  - `removeSpecial` で tripCount が 1 → `UseCaseError`
-- [ ] **Step 2〜4: 落ちる → 実装 → 通る**
-- [ ] **Step 5: コミット** — `feat: :sparkles: ダイヤ集約で臨時と運休日つきの決まりを守る`
+- [ ] **Step 1: 単体 spec** — 行の組み合わせから正しい種類のクラスができること（settings あり → special・parents だけ → cancellable・どちらも無し → regular）、`lock` で `setLock('pessimistic_write')` が付くこと
+- [ ] **Step 2: e2e spec** — 手元の DB で、ロールバックするトランザクションの中で: 既存の土休日ダイヤと平日ダイヤを親に `SpecialCalendar.create`（運転日 3 日）→ `save` → `findById` で読み直して同じ値 → `CancellableCalendar.createFor(土休日, [臨時])` → `save` → 読み直して calendar_dates が運転日のうち土休日ダイヤが有効な日の type2 → `delete` で両方消えること。最後に必ずロールバックする
+- [ ] **Step 3: 落ちるのを見る** — 単体は `npx vitest run src/libs/calendar/infrastructure/repositories`、e2e は `npm run dotenv -- npx vitest run --config vitest.config.e2e.ts test/calendar-repository.e2e-spec.ts`
+- [ ] **Step 4: 実装する**
+- [ ] **Step 5: 通るのを見る** — 両方 PASS。手元の DB に TEST の行が残っていないことを SQL で確かめる
+- [ ] **Step 6: コミット** — `feat: :sparkles: カレンダーの集約を読み書きするリポジトリを足す`
 
-### Task 4: `TimetableRepository`（読み込みと差分の書き戻し）と e2e
+### Task 4: `TimetableService`（カレンダーをまたぐ決まり）
 
 **Files:**
-- Create: `src/libs/calendar/infrastructure/repositories/timetable.repository.ts`・`timetable.repository.spec.ts`
-- Create: `test/timetable.e2e-spec.ts`
-- Modify: `src/libs/calendar/calendar.libs.module.ts`（provider と export）。列車・運用のモデルを読むので `TripModel`・`OperationModel` を `forFeature` に足す
+- Create: `src/libs/calendar/domain/timetable.service.ts`・`timetable.service.spec.ts`
+- Create: `src/libs/trip/infrastructure/commands/trip-calendar.command.ts`（spec 付き）— `trips.calendar_id` だけを直す細い口
+- Modify: `src/libs/calendar/calendar.libs.module.ts`・`src/libs/trip/…libs.module.ts`（provider と export）
 
 **Interfaces:**
 - Consumes: Task 3
 - Produces:
-  - `TimetableRepository.loadForRegulars(manager: EntityManager, regularIds: string[], options?: { tripIds?: string[] }): Promise<Timetable>` — 定期の行を `FOR UPDATE`（`setLock('pessimistic_write')`）で読み、Ruling 1 の閉包で臨時・運休日つき・それぞれの calendar_dates・`calendar_parents`・`calendar_cancellation_sources`・`calendar_special_settings` と、臨時の運用番号を読む。`tripCalendarIds` は運休日つきに属する列車と `options.tripIds` の列車
-  - `loadForCalendar(manager: EntityManager, calendarId: string, options?: { tripIds?: string[] }): Promise<Timetable>` — 定期・運休日つき・臨時のどの id からでも、その親の定期を出発点にして `loadForRegulars` と同じ閉包を読む
-  - `countUsage(manager, calendarId): Promise<{ tripCount: number; operationCount: number }>`
-  - `save(manager: EntityManager, timetable: Timetable): Promise<void>` — 読み込んだときの写しと比べ、calendars・calendar_dates・3 つのサブテーブルを追加・更新・削除し、`trips.calendar_id` を更新する。削除は子（calendar_dates・サブテーブル）を先に消す。運休日つきの calendar_dates は消して入れ直してよい
+  - `TripCalendarCommand.findCalendarIds(manager, tripIds: string[]): Promise<Map<string, string>>`・`findTripIdsByCalendarIds(manager, calendarIds: string[]): Promise<Map<string, string[]>>`・`moveTrips(manager, moves: { tripId: string; calendarId: string }[]): Promise<void>`
+  - `TimetableService`（Nest の provider。ドメインの決まりだけを書き、読み書きは上の 2 つに任せる）。どれも `(manager: EntityManager, …)` を受け、戻り値は `{ touchedCalendarIds: string[] }`（作った・直した・消したカレンダーとその親。失効に使う）:
+    - `createSpecial(manager, input: { calendarName; parentCalendarIds; operationMode; operatingDates }): Promise<{ special: SpecialCalendar; touchedCalendarIds }>`
+    - `updateSpecial(manager, id, patch)`
+    - `deleteSpecial(manager, id)` — `countUsage` で列車か運用が残っていれば `UseCaseError`
+    - `setReplacedTrips(manager, specialId, tripIds: string[])` — 指定の列車は「その列車の親の定期 ＋ 今結んでいる臨時 ＋ この臨時」の運休日つきへ、外れた列車は「この臨時を除いた集まり」の運休日つき（空なら親の定期）へ移す。今の calendarId が定期か運休日つきでなければ拒否
+    - `replaceRegularRows(manager, regularId, rows: CalendarDateRow[])`
+  - どの操作も、最初に関わる定期を `lock: true` で読み、最後に共通の `#enforce` を通す: 運転日がどの親でも有効でない日を拒否／同じ日に replace の臨時が 2 つ有効なら拒否／append の臨時どうしで同じ日に同じ運用番号なら拒否／関わる定期の運休日つきを全部 `rebuild` し、列車が 0 本のものを消す
+  - `resolveCancellable(parent, sources)` は既存の運休日つきから `sourceKey()` が同じものを探し、無ければ `createFor` で作る
 
-- [ ] **Step 1: 単体 spec** — `loadForCalendar` が `setLock('pessimistic_write')` を定期の読み込みに付けること、閉包が 2 段目の親まで広がること（モックの qb で）
-- [ ] **Step 2: e2e spec** — 手元の DB で、ロールバックするトランザクションの中で: 既存の土休日ダイヤと平日ダイヤを親に臨時を `addSpecial`（運転日 3 日）→ `save` → `setReplacedTrips` で土休日の列車 1 本 → `save` → 読み直して、運休日つきが 1 つでき、その calendar_dates が運転日のうち土休日ダイヤが有効な日の type2 で、列車の calendar_id が運休日つきになっていること → `setReplacedTrips(id, [])` → `save` → 列車が戻り、運休日つきが消えていること。最後に必ずロールバックする
-- [ ] **Step 3: 落ちるのを見る** — 単体は `npx vitest run src/libs/calendar/infrastructure/repositories`、e2e は `npm run dotenv -- npx vitest run --config vitest.config.e2e.ts test/timetable.e2e-spec.ts`
-- [ ] **Step 4: 実装する**
-- [ ] **Step 5: 通るのを見る** — 両方 PASS。手元の DB に TEST の行が残っていないことを SQL で確かめる
-- [ ] **Step 6: コミット** — `feat: :sparkles: ダイヤ集約の読み込みと書き戻しを足す`
+- [ ] **Step 1: spec を書く**（リポジトリと `TripCalendarCommand` はモック。Review Focus 2・3・4 をここで固める）
+  - 平日・土休日を親に持つ臨時 1 つで、土休日の列車 A と平日の列車 B を置き換える → 運休日つきは親ごとに 2 つ作られ、A・B がそれぞれへ移る
+  - 運転日を 1 日外す → 両方の運休日つきが `rebuild` され、その日が rows から消える
+  - 2 つの臨時が同じ列車 A を置き換える → 運休日つきは 1 つで sources は 2 つ。片方を `deleteSpecial`（列車・運用なし）→ A はもう片方だけの運休日つきへ移り、古い運休日つきは `delete` される
+  - `setReplacedTrips(id, [])` → 列車は親の定期へ戻り、運休日つきは `delete` される
+  - どの親でも有効でない日を運転日にする／replace が同じ日に 2 つ／append どうしで同じ日に同じ運用番号／臨時の列車を置き換えの対象にする／列車が残る臨時を消す → どれも `UseCaseError`
+  - 定期の行を読むときに `lock: true` を渡していること
+- [ ] **Step 2〜4: 落ちる → 実装 → 通る**
+- [ ] **Step 5: e2e に 1 本足す** — `test/calendar-repository.e2e-spec.ts` に、`TimetableService` を本物のリポジトリで組み、`createSpecial` → 既存の土休日の列車 1 本を `setReplacedTrips` → 列車の calendar_id が運休日つきになる → `setReplacedTrips(id, [])` → 戻り、運休日つきが消える、をロールバックするトランザクションで通す
+- [ ] **Step 6: コミット** — `feat: :sparkles: カレンダーをまたぐ決まりを守るサービスを足す`
 
 ### Task 5: 臨時ダイヤの口と、calendar_dates の書き込みを集約に通す
 
@@ -154,18 +165,18 @@ API 1（#235・マージ済み）の次。API 3（子を束ねた取得・`calen
 
 **Interfaces:**
 - Consumes: Task 4
-- Produces（どの書き込みも `dataSource.transaction` の中で `load → 集約の操作 → save`、コミットのあとで失効と socket）:
+- Produces（どの書き込みも `dataSource.transaction` の中で `TimetableService` を呼び、コミットのあとで `touchedCalendarIds` の `calendar:<id>` で失効と socket）:
   - `POST /v3/special-timetables` body `{ calendarName: string; parentCalendarIds: string[]（uuid・1 つ以上）; operationMode: 'replace' | 'append' | 'none'; operatingDates: string[]（YYYY-MM-DD・1 つ以上） }` → 201 `SpecialTimetableDetailsDto`
   - `GET /v3/special-timetables?parentCalendarId=<uuid>` → その定期を親に持つ臨時の一覧。`GET /v3/special-timetables/:id` → 1 件。どちらも `CACHE_CONTROL.TIMETABLE`
   - `PATCH /v3/special-timetables/:id` body は上の 4 つのどれか（省略可）
   - `DELETE /v3/special-timetables/:id` → 204。列車か運用が残っていれば 422
   - `PUT /v3/special-timetables/:id/replaced-trips` body `{ tripIds: string[] }`（空を許す）→ 200 `SpecialTimetableDetailsDto`
   - `SpecialTimetableDetailsDto`: `id`・`serviceId`・`calendarName`・`startDate`・`endDate`・`parentCalendarIds`・`operationMode`・`operatingDates`・`replacedTripIds`（結んだ運休日つきに属する列車の id）
-  - `CalendarDateV3Service.create` と `deleteOneById`: 対象のカレンダーが臨時か運休日つきなら 422（臨時の運転日は臨時ダイヤの口で書く）。定期なら、集約を読んで `replaceRegularRows` → `save`（子の運休日つきに写る）。失効のタグは `touchedCalendarIds()`
+  - `CalendarDateV3Service.create` と `deleteOneById`: 対象のカレンダーが臨時か運休日つきなら 422（臨時の運転日は臨時ダイヤの口で書く）。定期なら `TimetableService.replaceRegularRows` を通す（子の運休日つきに写る）。失効のタグは `touchedCalendarIds`
 
 - [ ] **Step 1: spec を書く**
   - controller: 各口の検証（`parentCalendarIds` が空・日付の形・`operationMode` の値で 422）、`@RBAC` が付いていること、GET が `/:id` と一覧で取り違えないこと
-  - service: 作成で `load → addSpecial → save` の順に呼び、コミットのあとで `calendar:` のタグ（臨時と親）で CDN と共有キャッシュを失効させ、socket を送ること。集約が投げた `UseCaseError` はそのまま上げ、失効しないこと
+  - service: 作成でトランザクションの中から `TimetableService.createSpecial` を呼び、コミットのあとで `calendar:` のタグ（臨時と親）で CDN と共有キャッシュを失効させ、socket を送ること。サービスが投げた `UseCaseError` はそのまま上げ、失効しないこと
   - `CalendarDateV3Service`: 運休日つき・臨時への `create` は 422（Review Focus 5）。定期への `create` は集約を通し、タグに子の運休日つきが入ること
 - [ ] **Step 2〜4: 落ちる → 実装 → 通る**。続けて `npm run test`・`npx tsc --noEmit -p tsconfig.json`・変えたファイルへの eslint
 - [ ] **Step 5: 手元で叩く** — 認証を外した一時の spec（Task 4 の API 1 と同じやり方）か手元の api で、作成 → 一覧 → 置き換え → 運転日を 1 日外す → 削除（列車が残っていれば 422 → 置き換えを空にして列車を戻し、臨時の列車が無いことを確かめて削除）を通す。入れた行は全部消す
@@ -174,7 +185,8 @@ API 1（#235・マージ済み）の次。API 3（子を束ねた取得・`calen
 ### Task 6: ADR
 
 **Files:**
-- Create: `docs/adr/0025-timetable-aggregate.md`
+- Create: `docs/adr/0025-calendar-aggregate-and-timetable-service.md`
+- Modify: `docs/adr/0024-calendar-kinds-in-subtables.md`（決定 1 の `Timetable` の行のあとに「集約の形は ADR-0025 で改めた」と 1 行足す）
 
-- [ ] **Step 1: ADR を書く** — この計画の「計画で決めたこと」1〜5 と、集約の形（閉包で読む・`FOR UPDATE`・差分で書き戻す・運休日つきは毎回作り直す）、口の一覧、失効のしかた（`calendar-date` のタグを作らない理由）、段 2b に回したもの。ADR-0024 にそろえた形で、natural-japanese の lint を通す
-- [ ] **Step 2: コミット** — `docs: :memo: ダイヤ集約と臨時ダイヤの書き込みの ADR を書く`
+- [ ] **Step 1: ADR を書く** — この計画の「計画で決めたこと」1〜5 と、集約の形（カレンダー 1 行がルート・またぐ決まりは `TimetableService`・定期の行を `FOR UPDATE`・運休日つきは毎回作り直す）と、比べた案（定期 1 つとその子を 1 つの集約にする・系統を集約にする・書き込みごとに閉包で束ねる）、口の一覧、失効のしかた（`calendar-date` のタグを作らない理由）、段 2b に回したもの。ADR-0024 にそろえた形で、natural-japanese の lint を通す
+- [ ] **Step 2: コミット** — `docs: :memo: カレンダーの集約と臨時ダイヤの書き込みの ADR を書く`
