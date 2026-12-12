@@ -3,7 +3,7 @@
 - **日時**: 2026-12-12
 - **Agent**: Claude Opus 5.5（実装は Claude Sonnet 5.5）
 - **ステータス**: 採用済み
-- **ブランチ**: feat/special-timetables
+- **ブランチ**: feat/special-timetables-api2
 - **設計**: docs/superpowers/specs/2026-12-11-special-timetables-design.md（3 章）
 - **関連**: ADR-0024（集約の形を改める）
 
@@ -20,24 +20,30 @@
 1. **集約ルートは `calendars` の 1 行にする。** `Calendar` には `RegularCalendar`・`SpecialCalendar`・`CancellableCalendar` の 3 つのサブクラスがある。`calendar_dates` とサブテーブルの行は、それを持つカレンダーの集約に属する。
 2. **カレンダーをまたぐ決まりは、純粋なドメインサービス `TimetablePolicy` に置く。** 場所は `src/libs/calendar/domain/timetable-policy.domain.ts`。I/O を持たず、`NextOperationPolicy` と同じ static メソッドだけの形にする。
 3. **読み書きとトランザクションは usecase が持つ。** 対象は `SpecialTimetableV3Service`・`CalendarDateV3Service`・`TimetableSnapshotLoader`・`persistTimetableChanges` である。順番は次のとおり。
-    1. 関わる定期ダイヤの行を、id を昇順に並べて `FOR UPDATE` で押さえる。
-    2. 子・関わる日の臨時・運用番号・列車を読む。
-    3. `TimetablePolicy` で決まりを確かめ、変更を作る。
-    4. 変更を保存する。
+    1. トランザクションの最初の文で `SELECT pg_advisory_xact_lock(hashtext('timetable-write'))` を流し、臨時ダイヤと運行日例外の書き込みを 1 本ずつにする。
+    2. 関わる定期ダイヤの行を、id を昇順に並べて `FOR UPDATE` で押さえる。指定された定期の子の臨時が持つほかの親も、同じ集まりに入れて押さえる。
+    3. 子・関わる日の臨時・その親の定期・運用番号・列車を読む。
+    4. `TimetablePolicy` で決まりを確かめ、変更を作る。
+    5. 変更を保存する。
 
-    臨時と運休日つきは必ず定期を親に持つので、定期を押さえれば同時の書き込みを直列にできる。CDN の失効と socket への合図は、コミットのあとに行う。
+    定期の行を押さえるだけでは足りない。置き換えの重なりと運用番号の重なりは、日付ぜんたいを見る検査である。親の違う 2 つの書き込みは、押さえる行が重ならないまま、同時に検査を通れてしまう。そこで advisory lock で全体を直列にした。書き込みはまれなので、待たせても困らない。ロックはコミットかロールバックで外れる。CDN の失効と socket への合図は、コミットのあとに行う。
 4. **規則違反は `UseCaseError` を投げ、422 になる。** 既存の domain と同じ扱いである。名前が合っていないことは承知しており、全ドメインを対象にした別のリファクタで直す（2026-12-12 ユーザーと決めた）。
 5. **運休日つきダイヤは、書き込みのたびに作り直す。** 親の行と、結んだ臨時の運転日から組み立てる。`sourceKey` が同じものは使い回す。列車が 0 本になったものは消す。名前は `<親の名前>（<臨時の名前を「・」で結ぶ>の日は運休）` とする。
-6. **口は次のとおり。** 書き込みの口は `@RBAC(Role.EDITOR, Role.MANAGER)` である。
-    - `POST /v3/special-timetables`
-    - `GET /v3/special-timetables`
-    - `GET /v3/special-timetables/:id`
-    - `PATCH /v3/special-timetables/:id`
-    - `DELETE /v3/special-timetables/:id`
-    - `PUT /v3/special-timetables/:id/replaced-trips`
+6. **口は次のとおり。**
+    - 読み取りの口（`@RBAC` なし）
+        - `GET /v3/special-timetables`
+        - `GET /v3/special-timetables/:id`
+    - 書き込みの口（`@RBAC(Role.EDITOR, Role.MANAGER)`）
+        - `POST /v3/special-timetables`
+        - `PATCH /v3/special-timetables/:id`
+        - `DELETE /v3/special-timetables/:id`
+        - `PUT /v3/special-timetables/:id/replaced-trips`
     - `POST /v3/calendar-dates` と `DELETE /v3/calendar-dates/:id` は、臨時と運休日つきには 422 を返す。定期には `TimetablePolicy` を通す。
 7. **失効は `calendar:<id>` だけを使う。** 書き込みに関わったカレンダーとその親の `calendar:<id>` を失効させる。`calendar-date:<日付>` のタグは作らない。日付で開くページは、その日に有効なカレンダーすべての `calendar:<id>` を付ける。その日の定期は必ず含まれるので、臨時や運休日つきの運転日を足した日も外した日も、親の定期のタグで捨てられる。日付ごとにタグを送らずに済む。親のタグを捨てると親の時刻表のページも捨てるが、書き込みはまれなので構わない。
+    - 例外が 1 つある。`POST /v3/calendar-dates` と `DELETE /v3/calendar-dates/:id` は、過ぎた日の行なら `sighting-date:<日付>` のタグも送る。過去の運用情報のページは、その日のダイヤを `calendar_dates` も見て引くためである。
+    - 限界が 1 つある。ある日に有効でなかった定期 R に、その日の type1 を足したとき、その日のページは捨てられない。そのページには R のタグが付いていないからである。この穴はこの branch より前からあり、ここでは直さない。
 8. **振る舞いの決めごと。**
+    - replace の臨時の親は 1 つだけにする（`SpecialCalendar` が 2 つ以上を拒む）。置き換える列車の親を 1 つに決めるためである。親を複数持てるのは append と none の臨時だけ。
     - 臨時の DELETE は、置き換えていた列車を親へ戻して 204 を返す。臨時自身の列車や運用が残っているときだけ 422 にする。消える臨時は、何も置き換えられないからである。
     - 置き換えられた列車が残っている親は、臨時の親から外せない。422 で断る。
     - `calendar_dates` の書き込みも、共有キャッシュの失効と socket の合図を送るようにした（`TripBlockV3Service` と同じ）。
@@ -56,3 +62,8 @@
     - replace の運用のコピー（定期の列車に臨時の運用を足す）
     - 手で入れる運休日（`PUT /v3/trips/:id/removed-dates`）
     - SQL で変えた定期ダイヤの曜日・期間を、運休日つきの写しや臨時の期間へ反映すること。API に口が無いので、この段では追わない。
+
+## 出すときの注意
+
+- `PUT /v3/special-timetables/:id/replaced-trips` で列車を運休日つきへ付け替えると、`calendar_id = <親の定期>` で引く今の読み取りは、その列車をすべての日で出さなくなる。子を見て引く読み取りは API 3 で足す。
+- API 3 が出るまで、本番では replaced-trips を呼ばない。
