@@ -59,6 +59,8 @@ export class OperationQuery {
             .where('operation.calendar_id IN (:...calendarIds)', {
                 calendarIds,
             })
+            .orderBy('length(operation.operation_number)')
+            .addOrderBy('operation.operation_number')
             .getMany();
 
         return OperationsDtoBuilder.buildFromModel(models);

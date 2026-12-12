@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { CdnInvalidation } from '../../../core/modules/cdn-invalidation/cdn-invalidation.js';
 import { calendarCacheTags } from '../../../core/modules/cdn-invalidation/cache-tags.js';
 import { SharedCache } from '../../../core/modules/shared-cache/shared-cache.js';
@@ -58,6 +58,8 @@ function hasNextLink(
 
 @Injectable()
 export class TripBlockV3Service {
+    readonly #logger = new Logger(TripBlockV3Service.name);
+
     constructor(
         private readonly tripBlockCommand: TripBlockCommand,
         private readonly tripBlockQuery: TripBlockQuery,
@@ -103,7 +105,11 @@ export class TripBlockV3Service {
                     operationIds,
                 });
             return [...new Set(found.map((o) => o.calendarId))];
-        } catch {
+        } catch (e) {
+            const error = e instanceof Error ? e : new Error(String(e));
+            this.#logger.warn(
+                `列車に張った運用のダイヤの取得に失敗しました: ${error.name} ${error.message}`,
+            );
             return [];
         }
     }

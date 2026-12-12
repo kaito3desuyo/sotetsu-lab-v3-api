@@ -41,5 +41,6 @@ export function resolveDailyOperationCalendarIds(
         }
     }
 
+    // id は UUID なので、既定の並び（文字列の昇順）で足りる
     return [...ids].sort();
 }

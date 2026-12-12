@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
+import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import {
     parseFieldsOnly,
     parseSelection,
@@ -240,7 +241,10 @@ export class OperationV3Service {
                 calendarId,
             });
         }
-        if (date === undefined) return [];
+        // 入口の検めで calendarId か date のどちらかは必ずある。届いたらデータの不整合として扱う
+        if (date === undefined) {
+            throw new UnexpectedError('calendarId も date も渡されていません');
+        }
         const daily = await this.dailyTimetableReader.resolve(date);
         if (!daily || daily.operationCalendarIds.length === 0) return [];
         return this.itinerarySegmentReader.findManyByCalendarIds({

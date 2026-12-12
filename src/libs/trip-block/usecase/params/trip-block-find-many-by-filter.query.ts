@@ -30,7 +30,11 @@ class NotWithCalendarIdsConstraint implements ValidatorConstraintInterface {
 }
 
 export class TripBlockFindManyByFilterQuery {
-    /** calendarIds が無いときは必須。あるときは同時に指定できない */
+    /**
+     * 「calendarId か calendarIds のどちらか 1 つ」の決まりは、ここと calendarIds の ValidateIf で一か所にまとめている。
+     * calendarIds が無いときは必須（ValidateIf を通して IsUUID で検める）。
+     * calendarIds があって calendarId も渡されたときは、ValidateIf を通して NotWithCalendarIdsConstraint で落とす（UUID でなくても同じ）
+     */
     @ValidateIf(
         (o: TripBlockFindManyByFilterQuery) =>
             o.calendarIds === undefined || o.calendarId !== undefined,

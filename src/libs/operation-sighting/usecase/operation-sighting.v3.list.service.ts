@@ -237,7 +237,7 @@ export class OperationSightingV3ListService {
             const daily = await this.dailyTimetableReader.resolve(day);
             if (!daily || daily.operationCalendarIds.length === 0) continue;
             const calendarIds = daily.operationCalendarIds;
-            const key = calendarIds.join(',');
+            const key = [...calendarIds].sort().join(',');
             if (!itineraryCache.has(key)) {
                 itineraryCache.set(
                     key,
