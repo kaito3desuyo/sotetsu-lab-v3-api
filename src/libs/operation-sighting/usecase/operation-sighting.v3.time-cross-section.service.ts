@@ -7,7 +7,10 @@ import {
     type Selection,
 } from '../../../core/utils/selection/parse-selection.js';
 import { serializeSelection } from '../../../core/utils/selection/serialize-selection.js';
-import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
+import {
+    DailyTimetableReader,
+    type DailyTimetable,
+} from '../../calendar/usecase/daily-timetable.reader.js';
 import { FormationQuery } from '../../formation/infrastructure/queries/formation.query.js';
 import { VehicleItineraryReadModel } from '../../operation/usecase/read-models/vehicle-itinerary.read-model.js';
 import { ItinerarySegmentReader } from '../../operation/usecase/itinerary-segment.reader.js';
@@ -34,7 +37,8 @@ interface TimeCrossSectionSource {
     latestByFormationNumber(
         formationNumber: string,
     ): Promise<OperationSightingDetailsDto | null>;
-    calendar(): ReturnType<CalendarQuery['findOneBySpecificDate']>;
+    /** その鉄道日に有効なダイヤ。無ければ null */
+    daily(): Promise<DailyTimetable | null>;
     formationLatestCache(
         formationNumber: string,
     ): Promise<OperationSightingLatestCacheDto | null>;
@@ -46,9 +50,9 @@ interface TimeCrossSectionSource {
         date: string,
     ): ReturnType<FormationQuery['findManyBySpecificPeriod']>;
     operationsOf(
-        calendarId: string,
-    ): ReturnType<OperationQuery['findManyByCalendarId']>;
-    itineraries(calendarId: string): Promise<VehicleItineraryReadModel>;
+        calendarIds: string[],
+    ): ReturnType<OperationQuery['findManyByCalendarIds']>;
+    itineraries(calendarIds: string[]): Promise<VehicleItineraryReadModel>;
     /** その鉄道日の 4 時から検索時刻までの有効な目撃 */
     todaySightings(): Promise<OperationSightingDetailsDto[]>;
 }
@@ -58,7 +62,7 @@ export class OperationSightingV3TimeCrossSectionService {
     constructor(
         private readonly operationSightingLatestCacheQuery: OperationSightingLatestCacheQuery,
         private readonly operationSightingQuery: OperationSightingQuery,
-        private readonly calendarQuery: CalendarQuery,
+        private readonly dailyTimetableReader: DailyTimetableReader,
         private readonly operationQuery: OperationQuery,
         private readonly formationQuery: FormationQuery,
         private readonly itinerarySegmentReader: ItinerarySegmentReader,
@@ -292,14 +296,17 @@ export class OperationSightingV3TimeCrossSectionService {
     ): Promise<OperationSightingTimeCrossSectionDto> {
         const searchBaseDate = getBaseDate(searchTimeInstance);
 
-        const [latestSighting, calendar] = await Promise.all([
+        const [latestSighting, resolved] = await Promise.all([
             source.latestByOperationNumber(operationNumber),
-            source.calendar(),
+            source.daily(),
         ]);
+        // 定期が 1 つも無い日は、ダイヤ改正日を決められないのでダイヤ無しと同じに扱う
+        const daily =
+            resolved && resolved.regulars.length > 0 ? resolved : null;
 
-        if (calendar) {
+        if (daily) {
             const [itineraries, sightings] = await Promise.all([
-                source.itineraries(calendar.id),
+                source.itineraries(daily.operationCalendarIds),
                 source.todaySightings(),
             ]);
             const carried = SightingCarryOver.create(
@@ -311,7 +318,9 @@ export class OperationSightingV3TimeCrossSectionService {
             });
             if (carried && carried !== 'unsighted') {
                 const { sighting, sightedAsOperation } = carried;
-                const operations = await source.operationsOf(calendar.id);
+                const operations = await source.operationsOf(
+                    daily.operationCalendarIds,
+                );
                 const operation = operations.find(
                     (o) => o.operationNumber === operationNumber,
                 );
@@ -381,12 +390,15 @@ export class OperationSightingV3TimeCrossSectionService {
             };
         }
 
-        if (!calendar) {
+        if (!daily) {
             return { latestSighting, expectedSighting: null };
         }
 
         // ダイヤ改正日より前の目撃は群の循環に使えないため除外する下限として使う
-        const calendarStartDate = dayjs(calendar.startDate, 'YYYY-MM-DD');
+        const calendarStartDate = dayjs(
+            daily.regulars[0].startDate,
+            'YYYY-MM-DD',
+        );
         // operationNumber と同じ循環群に属するすべての運用番号を列挙する（逆順マップで群を遡る）
         const groupOperationNumbers = getGroupMembers(
             operationNumber,
@@ -433,14 +445,17 @@ export class OperationSightingV3TimeCrossSectionService {
     ): Promise<OperationSightingTimeCrossSectionDto> {
         const searchBaseDate = getBaseDate(searchTimeInstance);
 
-        const [latestSighting, calendar] = await Promise.all([
+        const [latestSighting, resolved] = await Promise.all([
             source.latestByFormationNumber(formationNumber),
-            source.calendar(),
+            source.daily(),
         ]);
+        // 定期が 1 つも無い日は、ダイヤ改正日を決められないのでダイヤ無しと同じに扱う
+        const daily =
+            resolved && resolved.regulars.length > 0 ? resolved : null;
 
-        if (calendar) {
+        if (daily) {
             const [itineraries, sightings] = await Promise.all([
-                source.itineraries(calendar.id),
+                source.itineraries(daily.operationCalendarIds),
                 source.todaySightings(),
             ]);
             const carried = SightingCarryOver.create(
@@ -451,7 +466,9 @@ export class OperationSightingV3TimeCrossSectionService {
                 searchTime: searchTimeInstance,
             });
             if (carried) {
-                const operations = await source.operationsOf(calendar.id);
+                const operations = await source.operationsOf(
+                    daily.operationCalendarIds,
+                );
                 const operation =
                     operations.find(
                         (o) => o.operationNumber === carried.operationNumber,
@@ -524,12 +541,15 @@ export class OperationSightingV3TimeCrossSectionService {
             };
         }
 
-        if (!calendar) {
+        if (!daily) {
             return { latestSighting, expectedSighting: null };
         }
 
-        // ダイヤ改正日（calendar.startDate の鉄道日0時）
-        const calendarStartDate = dayjs(calendar.startDate, 'YYYY-MM-DD');
+        // ダイヤ改正日（最も新しい定期の startDate の鉄道日0時）
+        const calendarStartDate = dayjs(
+            daily.regulars[0].startDate,
+            'YYYY-MM-DD',
+        );
 
         // 最新目撃がダイヤ改正より前の鉄道日なら、現在の循環ルールで追跡できないため終了
         if (latestSightingBaseDate.isBefore(calendarStartDate)) {
@@ -578,7 +598,9 @@ export class OperationSightingV3TimeCrossSectionService {
             return { latestSighting, expectedSighting: null };
         }
 
-        const operations = await source.operationsOf(calendar.id);
+        const operations = await source.operationsOf(
+            daily.operationCalendarIds,
+        );
         const operation =
             operations.find(
                 (o) =>
@@ -606,10 +628,10 @@ export class OperationSightingV3TimeCrossSectionService {
                 this.operationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime(
                     { formationNumber, sightingTime: searchTimeInstance },
                 ),
-            calendar: () =>
-                this.calendarQuery.findOneBySpecificDate({
-                    date: getBaseDate(searchTimeInstance).format('YYYY-MM-DD'),
-                }),
+            daily: () =>
+                this.dailyTimetableReader.resolve(
+                    getBaseDate(searchTimeInstance).format('YYYY-MM-DD'),
+                ),
             formationLatestCache: (formationNumber) =>
                 this.operationSightingLatestCacheQuery.findOneByFormationNumber(
                     { formationNumber },
@@ -627,11 +649,11 @@ export class OperationSightingV3TimeCrossSectionService {
                     startDate: date,
                     endDate: date,
                 }),
-            operationsOf: (calendarId) =>
-                this.operationQuery.findManyByCalendarId({ calendarId }),
-            itineraries: (calendarId) =>
+            operationsOf: (calendarIds) =>
+                this.operationQuery.findManyByCalendarIds({ calendarIds }),
+            itineraries: (calendarIds) =>
                 this.itinerarySegmentReader
-                    .findManyByCalendarId({ calendarId })
+                    .findManyByCalendarIds({ calendarIds })
                     .then((segments) =>
                         VehicleItineraryReadModel.create(segments),
                     ),
@@ -730,9 +752,9 @@ export class OperationSightingV3TimeCrossSectionService {
             }
             return hit;
         };
-        const calendars = new Map<
+        const dailies = new Map<
             string,
-            ReturnType<TimeCrossSectionSource['calendar']>
+            ReturnType<TimeCrossSectionSource['daily']>
         >();
         const groups = new Map<
             string,
@@ -760,7 +782,7 @@ export class OperationSightingV3TimeCrossSectionService {
                 memo(opLatest, n, () => direct.latestByOperationNumber(n)),
             latestByFormationNumber: (n) =>
                 memo(fmLatest, n, () => direct.latestByFormationNumber(n)),
-            calendar: () => memo(calendars, '', () => direct.calendar()),
+            daily: () => memo(dailies, '', () => direct.daily()),
             formationLatestCache: (n) =>
                 memo(fmCache, n, () => direct.formationLatestCache(n)),
             groupMemberCaches: (operationNumbers, startTime) =>
@@ -772,13 +794,13 @@ export class OperationSightingV3TimeCrossSectionService {
                 ),
             formationsOn: (date) =>
                 memo(formations, date, () => direct.formationsOn(date)),
-            operationsOf: (calendarId) =>
-                memo(operations, calendarId, () =>
-                    direct.operationsOf(calendarId),
+            operationsOf: (calendarIds) =>
+                memo(operations, [...calendarIds].sort().join(','), () =>
+                    direct.operationsOf(calendarIds),
                 ),
-            itineraries: (calendarId) =>
-                memo(itineraryCache, calendarId, () =>
-                    direct.itineraries(calendarId),
+            itineraries: (calendarIds) =>
+                memo(itineraryCache, [...calendarIds].sort().join(','), () =>
+                    direct.itineraries(calendarIds),
                 ),
             todaySightings: () =>
                 memo(todayCache, '', () => direct.todaySightings()),

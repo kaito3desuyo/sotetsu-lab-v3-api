@@ -42,8 +42,4 @@ export abstract class ValidatableTripDto<
     @IsUUID()
     @ValidateIf((_, v) => v !== null)
     calendarId!: string | null;
-
-    @IsUUID()
-    @ValidateIf((_, v) => v !== null)
-    extraCalendarId!: string | null;
 }

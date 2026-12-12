@@ -46,6 +46,8 @@ export class TripBlockV3Controller {
     ): Promise<TripBlockDetailsDto[] | Record<string, unknown>[]> {
         const result = await this.tripBlockV3Service.findManyByFilter({
             calendarId: query.calendarId,
+            calendarIds: query.calendarIds,
+            includeSpecials: query.includeSpecials,
             tripDirection: query.tripDirection,
             include: query.include,
             fields: query.fields,

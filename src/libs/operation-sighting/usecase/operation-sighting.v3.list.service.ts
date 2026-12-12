@@ -4,7 +4,7 @@ import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import { getBaseDate } from '../../../core/utils/datetime.js';
 import { parseSelection } from '../../../core/utils/selection/parse-selection.js';
 import { serializeSelection } from '../../../core/utils/selection/serialize-selection.js';
-import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
+import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { VehicleItineraryReadModel } from '../../operation/usecase/read-models/vehicle-itinerary.read-model.js';
 import { ItinerarySegmentReader } from '../../operation/usecase/itinerary-segment.reader.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
@@ -32,7 +32,7 @@ export class OperationSightingV3ListService {
     constructor(
         private readonly operationSightingQuery: OperationSightingQuery,
         private readonly operationSightingAuthorQuery: OperationSightingAuthorQuery,
-        private readonly calendarQuery: CalendarQuery,
+        private readonly dailyTimetableReader: DailyTimetableReader,
         private readonly operationQuery: OperationQuery,
         private readonly itinerarySegmentReader: ItinerarySegmentReader,
     ) {}
@@ -220,7 +220,7 @@ export class OperationSightingV3ListService {
         >();
         const operationCache = new Map<
             string,
-            ReturnType<OperationQuery['findManyByCalendarId']>
+            ReturnType<OperationQuery['findManyByCalendarIds']>
         >();
         const carried: OperationSightingDetailsDto[] = [];
         // 鉄道日 → その日の引き継ぎと運用（並べる位置を出すのに使う）
@@ -229,37 +229,35 @@ export class OperationSightingV3ListService {
             {
                 carry: SightingCarryOver;
                 operations: Awaited<
-                    ReturnType<OperationQuery['findManyByCalendarId']>
+                    ReturnType<OperationQuery['findManyByCalendarIds']>
                 >;
             }
         >();
         for (const [day, sightings] of byDay) {
-            const calendar = await this.calendarQuery.findOneBySpecificDate({
-                date: day,
-            });
-            if (!calendar) continue;
-            if (!itineraryCache.has(calendar.id)) {
+            const daily = await this.dailyTimetableReader.resolve(day);
+            if (!daily || daily.operationCalendarIds.length === 0) continue;
+            const calendarIds = daily.operationCalendarIds;
+            const key = [...calendarIds].sort().join(',');
+            if (!itineraryCache.has(key)) {
                 itineraryCache.set(
-                    calendar.id,
+                    key,
                     this.itinerarySegmentReader
-                        .findManyByCalendarId({ calendarId: calendar.id })
+                        .findManyByCalendarIds({ calendarIds })
                         .then((segments) =>
                             VehicleItineraryReadModel.create(segments),
                         ),
                 );
             }
-            if (!operationCache.has(calendar.id)) {
+            if (!operationCache.has(key)) {
                 operationCache.set(
-                    calendar.id,
-                    this.operationQuery.findManyByCalendarId({
-                        calendarId: calendar.id,
-                    }),
+                    key,
+                    this.operationQuery.findManyByCalendarIds({ calendarIds }),
                 );
             }
             const carry = SightingCarryOver.create(
-                await itineraryCache.get(calendar.id)!,
+                await itineraryCache.get(key)!,
             );
-            const operations = await operationCache.get(calendar.id)!;
+            const operations = await operationCache.get(key)!;
             dayContext.set(day, { carry, operations });
             carried.push(...carry.buildCarried({ sightings, operations }));
         }

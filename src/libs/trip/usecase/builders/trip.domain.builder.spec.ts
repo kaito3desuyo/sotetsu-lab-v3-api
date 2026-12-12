@@ -15,7 +15,6 @@ const trip = (extra: Partial<TripDetailsDto>) =>
         depotIn: false,
         depotOut: false,
         calendarId: 'cal',
-        extraCalendarId: null,
         ...extra,
     });
 

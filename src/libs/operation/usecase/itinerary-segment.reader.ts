@@ -22,4 +22,16 @@ export class ItinerarySegmentReader {
             load: () => this.itinerarySegmentQuery.findManyByCalendarId(params),
         });
     }
+
+    /** id ごとに共有キャッシュ越しで読み、つなぐ */
+    async findManyByCalendarIds(params: {
+        calendarIds: string[];
+    }): Promise<ItinerarySegment[]> {
+        const lists = await Promise.all(
+            params.calendarIds.map((calendarId) =>
+                this.findManyByCalendarId({ calendarId }),
+            ),
+        );
+        return lists.flat();
+    }
 }

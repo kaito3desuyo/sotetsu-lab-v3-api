@@ -1,6 +1,8 @@
 import type { MockedFunction } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
+import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { ItinerarySegmentReader } from './itinerary-segment.reader.js';
 import { OperationCurrentPositionReader } from './operation-current-position.reader.js';
 import { OperationQuery } from '../infrastructure/queries/operation.query.js';
@@ -12,6 +14,7 @@ type AnyMock = MockedFunction<(...args: any[]) => any>;
 
 const mockOperationQuery = {
     findManyByCalendarId: vi.fn() as AnyMock,
+    findManyByCalendarIds: vi.fn() as AnyMock,
     findManyBySpecificPeriod: vi.fn() as AnyMock,
     findManyBySpecificPeriodWithSelection: vi.fn() as AnyMock,
     findOneWithTrips: vi.fn() as AnyMock,
@@ -28,6 +31,11 @@ const mockOperationCurrentPositionReader = {
 
 const mockItinerarySegmentReader = {
     findManyByCalendarId: vi.fn() as AnyMock,
+    findManyByCalendarIds: vi.fn() as AnyMock,
+};
+
+const mockDailyTimetableReader = {
+    resolve: vi.fn() as AnyMock,
 };
 
 async function buildService(): Promise<OperationV3Service> {
@@ -42,6 +50,10 @@ async function buildService(): Promise<OperationV3Service> {
             {
                 provide: OperationCurrentPositionReader,
                 useValue: mockOperationCurrentPositionReader,
+            },
+            {
+                provide: DailyTimetableReader,
+                useValue: mockDailyTimetableReader,
             },
         ],
     }).compile();
@@ -597,6 +609,13 @@ describe('OperationV3Service - read-model の fields', () => {
         ).rejects.toThrow(BadRequestException);
     });
 
+    it('calendarId も date も無ければ UnexpectedError（黙って空を返さない）', async () => {
+        await expect(service.findManyItineraryLinks({})).rejects.toThrow(
+            UnexpectedError,
+        );
+        expect(mockDailyTimetableReader.resolve).not.toHaveBeenCalled();
+    });
+
     it('次の運用の候補: fields で削る', async () => {
         mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue([
             {
@@ -648,6 +667,114 @@ describe('OperationV3Service - read-model の fields', () => {
         ).resolves.toEqual([]);
         expect(
             mockItinerarySegmentReader.findManyByCalendarId,
+        ).not.toHaveBeenCalled();
+    });
+});
+
+describe('OperationV3Service - 日付で取る', () => {
+    let service: OperationV3Service;
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        service = await buildService();
+    });
+
+    const daily = (operationCalendarIds: string[]) => ({
+        date: '2027-03-01',
+        regulars: [],
+        tripCalendarIds: operationCalendarIds,
+        operationCalendarIds,
+    });
+
+    it('findManyActive: replace の臨時が有効な日は臨時の運用だけを query に頼む', async () => {
+        mockDailyTimetableReader.resolve.mockResolvedValue(
+            daily(['special-1']),
+        );
+        const expected = [{ operationId: 'op-s' }];
+        mockOperationQuery.findManyByCalendarIds.mockResolvedValue(expected);
+
+        const result = await service.findManyActive({ date: '2027-03-01' });
+
+        expect(mockDailyTimetableReader.resolve).toHaveBeenCalledWith(
+            '2027-03-01',
+        );
+        expect(mockOperationQuery.findManyByCalendarIds).toHaveBeenCalledWith({
+            calendarIds: ['special-1'],
+        });
+        expect(result).toBe(expected);
+    });
+
+    it('findManyActive: 有効なカレンダーが無い日は [] で query を呼ばない', async () => {
+        mockDailyTimetableReader.resolve.mockResolvedValue(null);
+
+        expect(await service.findManyActive({ date: '2027-03-01' })).toEqual(
+            [],
+        );
+        expect(mockOperationQuery.findManyByCalendarIds).not.toHaveBeenCalled();
+    });
+
+    it('findManyActive: 運用を取るカレンダーが空でも [] で query を呼ばない', async () => {
+        mockDailyTimetableReader.resolve.mockResolvedValue(daily([]));
+
+        expect(await service.findManyActive({ date: '2027-03-01' })).toEqual(
+            [],
+        );
+        expect(mockOperationQuery.findManyByCalendarIds).not.toHaveBeenCalled();
+    });
+
+    it('findManyActive: 臨時の無い日は calendar/:calendarId と同じ id で query を呼ぶ', async () => {
+        mockDailyTimetableReader.resolve.mockResolvedValue(daily(['cal-1']));
+        mockOperationQuery.findManyByCalendarIds.mockResolvedValue([]);
+        mockOperationQuery.findManyByCalendarId.mockResolvedValue([]);
+
+        await service.findManyActive({ date: '2027-03-01' });
+        await service.findManyByCalendarId({ calendarId: 'cal-1' });
+
+        expect(
+            mockOperationQuery.findManyByCalendarIds.mock.calls[0][0]
+                .calendarIds,
+        ).toEqual(['cal-1']);
+        expect(
+            mockOperationQuery.findManyByCalendarId.mock.calls[0][0].calendarId,
+        ).toBe('cal-1');
+    });
+
+    it('findManyActive: fields があれば選んだ項目だけを返す', async () => {
+        mockDailyTimetableReader.resolve.mockResolvedValue(daily(['cal-1']));
+        mockOperationQuery.findManyByCalendarIds.mockResolvedValue([
+            { id: 'o1', operationNumber: '1', calendarId: 'cal-1' },
+        ]);
+
+        const result = await service.findManyActive({
+            date: '2027-03-01',
+            fields: { operation: 'operationNumber' },
+        });
+
+        expect(result).toEqual([{ id: 'o1', operationNumber: '1' }]);
+    });
+
+    it('findManyItineraryLinks: date は operationCalendarIds の区間を束ねて読む', async () => {
+        mockDailyTimetableReader.resolve.mockResolvedValue(daily(['a', 'b']));
+        mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([]);
+
+        const result = await service.findManyItineraryLinks({
+            date: '2027-03-01',
+        });
+
+        expect(
+            mockItinerarySegmentReader.findManyByCalendarIds,
+        ).toHaveBeenCalledWith({ calendarIds: ['a', 'b'] });
+        expect(result).toEqual([]);
+    });
+
+    it('findManyItineraryLinks: date で有効なカレンダーが無ければ [] で reader を呼ばない', async () => {
+        mockDailyTimetableReader.resolve.mockResolvedValue(null);
+
+        expect(
+            await service.findManyItineraryLinks({ date: '2027-03-01' }),
+        ).toEqual([]);
+        expect(
+            mockItinerarySegmentReader.findManyByCalendarIds,
         ).not.toHaveBeenCalled();
     });
 });

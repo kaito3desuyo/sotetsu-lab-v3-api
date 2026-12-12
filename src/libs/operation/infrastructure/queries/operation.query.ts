@@ -46,6 +46,29 @@ export class OperationQuery {
         return OperationsDtoBuilder.buildFromModel(models);
     }
 
+    /** 複数カレンダーの運用をまとめて返す。空なら問い合わせない */
+    async findManyByCalendarIds(params: {
+        calendarIds: string[];
+    }): Promise<OperationDetailsDto[]> {
+        const { calendarIds } = params;
+        if (calendarIds.length === 0) return [];
+
+        const models = await this.operationRepository
+            .createQueryBuilder('operation')
+            .select('operation')
+            .where('operation.calendar_id IN (:...calendarIds)', {
+                calendarIds,
+            })
+            .orderBy(
+                "regexp_replace(operation.operation_number , '\\d', '', 'g')",
+            )
+            .addOrderBy('length(operation.operation_number)')
+            .addOrderBy('operation.operation_number')
+            .getMany();
+
+        return OperationsDtoBuilder.buildFromModel(models);
+    }
+
     async findManyBySpecificPeriod(params: {
         start: string;
         end: string;
@@ -402,6 +425,28 @@ export class OperationQuery {
             .getRawMany<{ operation_number: string }>();
 
         return data.map((o) => o.operation_number);
+    }
+
+    /** 複数カレンダーから運用番号が一致する運用を返す。空なら問い合わせない */
+    async findManyByCalendarIdsAndOperationNumber(params: {
+        calendarIds: string[];
+        operationNumber: string;
+    }): Promise<OperationDetailsDto[]> {
+        const { calendarIds, operationNumber } = params;
+        if (calendarIds.length === 0) return [];
+
+        const models = await this.operationRepository
+            .createQueryBuilder('operation')
+            .select('operation')
+            .where('operation.calendar_id IN (:...calendarIds)', {
+                calendarIds,
+            })
+            .andWhere('operation.operation_number = :operationNumber', {
+                operationNumber,
+            })
+            .getMany();
+
+        return OperationsDtoBuilder.buildFromModel(models);
     }
 
     async findOneByCalendarIdAndOperationNumber(params: {

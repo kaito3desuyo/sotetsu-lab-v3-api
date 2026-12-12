@@ -65,7 +65,7 @@ describe('TripBlockQuery - findManyByFilterWithSelection', () => {
 
     it('fields だけ: 指定した資源の関連だけを結合し、指定した列と主キーだけを選ぶ', async () => {
         const result = await query.findManyByFilterWithSelection(
-            { calendarId: 'c1', tripDirection: 0 },
+            { calendarIds: ['c1', 'c2'], tripDirection: 0 },
             select({
                 fields: { trip: 'tripNumber', time: 'stationId,arrivalTime' },
             }),
@@ -75,10 +75,15 @@ describe('TripBlockQuery - findManyByFilterWithSelection', () => {
         expect(qb.innerJoin).toHaveBeenCalledWith(
             'tripBlock.trips',
             'filterTrip',
-            'filterTrip.calendarId = :calendarId AND filterTrip.tripDirection = :tripDirection',
-            { calendarId: 'c1', tripDirection: 0 },
+            'filterTrip.calendarId IN (:...calendarIds) AND filterTrip.tripDirection = :tripDirection',
+            { calendarIds: ['c1', 'c2'], tripDirection: 0 },
         );
-        expect(qb.leftJoin).toHaveBeenCalledWith('tripBlock.trips', 'trips');
+        expect(qb.leftJoin).toHaveBeenCalledWith(
+            'tripBlock.trips',
+            'trips',
+            'trips.calendarId IN (:...calendarIds)',
+            { calendarIds: ['c1', 'c2'] },
+        );
         expect(qb.addSelect).toHaveBeenCalledWith([
             'trips.id',
             'trips.tripNumber',
@@ -118,7 +123,7 @@ describe('TripBlockQuery - findManyByFilterWithSelection', () => {
 
     it('fields だけ: 運用の一覧・運用・種別を指定すればそれぞれ結合する', async () => {
         await query.findManyByFilterWithSelection(
-            { calendarId: 'c1', tripDirection: 1 },
+            { calendarIds: ['c1', 'c2'], tripDirection: 1 },
             select({
                 fields: {
                     trip: '',
@@ -159,7 +164,7 @@ describe('TripBlockQuery - findManyByFilterWithSelection', () => {
 
     it('空の include: 列車は全列で返し、ほかの関連は結合しない', async () => {
         await query.findManyByFilterWithSelection(
-            { calendarId: 'c1', tripDirection: 0 },
+            { calendarIds: ['c1', 'c2'], tripDirection: 0 },
             select({ include: '' }),
         );
 
@@ -174,7 +179,6 @@ describe('TripBlockQuery - findManyByFilterWithSelection', () => {
             'trips.depotIn',
             'trips.depotOut',
             'trips.calendarId',
-            'trips.extraCalendarId',
             'trips.createdAt',
             'trips.updatedAt',
         ]);
@@ -184,7 +188,7 @@ describe('TripBlockQuery - findManyByFilterWithSelection', () => {
 
     it('include で運用を挙げれば、運用の一覧も結合する', async () => {
         await query.findManyByFilterWithSelection(
-            { calendarId: 'c1', tripDirection: 0 },
+            { calendarIds: ['c1', 'c2'], tripDirection: 0 },
             select({
                 include: 'trips.tripOperationLists.operation',
                 fields: { operation: 'operationNumber' },
@@ -349,5 +353,42 @@ describe('TripBlockQuery - findOneTripBlockByTripId', () => {
         );
         // 読み込む側の別名（trips）で絞ると、block の列車が動かす 1 本だけになる
         expect(qb.where).not.toHaveBeenCalled();
+    });
+});
+
+describe('TripBlockQuery - findManyByFilter', () => {
+    it('絞り込みの innerJoin と、返す trips の leftJoin の両方を calendarIds の IN で絞る', async () => {
+        const qb: Record<string, AnyMock> = {};
+        for (const method of [
+            'select',
+            'innerJoin',
+            'leftJoinAndSelect',
+            'orderBy',
+            'addOrderBy',
+        ]) {
+            qb[method] = vi.fn().mockReturnValue(qb);
+        }
+        qb.getMany = vi.fn().mockResolvedValue([]);
+        const query = new TripBlockQuery({
+            createQueryBuilder: vi.fn().mockReturnValue(qb),
+        } as never);
+
+        await query.findManyByFilter({
+            calendarIds: ['c1', 'c2'],
+            tripDirection: 1,
+        });
+
+        expect(qb.innerJoin).toHaveBeenCalledWith(
+            'tripBlock.trips',
+            'filterTrip',
+            'filterTrip.calendarId IN (:...calendarIds) AND filterTrip.tripDirection = :tripDirection',
+            { calendarIds: ['c1', 'c2'], tripDirection: 1 },
+        );
+        expect(qb.leftJoinAndSelect).toHaveBeenCalledWith(
+            'tripBlock.trips',
+            'trips',
+            'trips.calendarId IN (:...calendarIds)',
+            { calendarIds: ['c1', 'c2'] },
+        );
     });
 });

@@ -38,9 +38,6 @@ export class TripDetailsDto extends BaseTripDto {
     calendarId!: string;
 
     @Expose()
-    extraCalendarId!: string;
-
-    @Expose()
     createdAt!: Date;
 
     @Expose()

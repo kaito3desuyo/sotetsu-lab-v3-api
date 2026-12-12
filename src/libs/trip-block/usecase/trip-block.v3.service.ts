@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { CdnInvalidation } from '../../../core/modules/cdn-invalidation/cdn-invalidation.js';
 import { calendarCacheTags } from '../../../core/modules/cdn-invalidation/cache-tags.js';
 import { SharedCache } from '../../../core/modules/shared-cache/shared-cache.js';
@@ -8,8 +8,10 @@ import { secondsOfServiceDay } from '../../../core/utils/datetime.js';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { parseSelection } from '../../../core/utils/selection/parse-selection.js';
 import { NextOperationPolicy } from '../../operation/domain/next-operation-policy.domain.js';
+import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
 import { ItinerarySegmentQuery } from '../../operation/infrastructure/queries/itinerary-segment.query.js';
 import { Trips } from '../../trip/domain/trip.domain.js';
+import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
 import { TripBlock } from '../domain/trip-block.domain.js';
 import { TripBlockCommand } from '../infrastructure/commands/trip-block.command.js';
 import { TripBlockQuery } from '../infrastructure/queries/trip-block.query.js';
@@ -56,6 +58,8 @@ function hasNextLink(
 
 @Injectable()
 export class TripBlockV3Service {
+    readonly #logger = new Logger(TripBlockV3Service.name);
+
     constructor(
         private readonly tripBlockCommand: TripBlockCommand,
         private readonly tripBlockQuery: TripBlockQuery,
@@ -63,6 +67,8 @@ export class TripBlockV3Service {
         private readonly socketSignal: SocketSignal,
         private readonly cdnInvalidation: CdnInvalidation,
         private readonly sharedCache: SharedCache,
+        private readonly calendarQuery: CalendarQuery,
+        private readonly operationQuery: OperationQuery,
     ) {}
 
     /** そのダイヤの画面の CDN キャッシュと共有キャッシュを捨てる（どちらも reject しない） */
@@ -74,6 +80,38 @@ export class TripBlockV3Service {
             this.cdnInvalidation.invalidate({ tags }),
             this.sharedCache.invalidate({ tags }),
         ]);
+    }
+
+    /**
+     * 列車に張った運用のダイヤの id を引く（臨時の運用が定期の列車を持つため、運用のダイヤのキャッシュも捨てる）。
+     * 引けなくても書き込みは失敗させない
+     */
+    async #linkedOperationCalendarIds(
+        trips: readonly {
+            tripOperationLists?: readonly { operationId: string }[];
+        }[],
+    ): Promise<string[]> {
+        const operationIds = [
+            ...new Set(
+                trips.flatMap((t) =>
+                    (t.tripOperationLists ?? []).map((o) => o.operationId),
+                ),
+            ),
+        ].filter((id) => !!id);
+        if (operationIds.length === 0) return [];
+        try {
+            const found =
+                await this.operationQuery.findCalendarIdByOperationIds({
+                    operationIds,
+                });
+            return [...new Set(found.map((o) => o.calendarId))];
+        } catch (e) {
+            const error = e instanceof Error ? e : new Error(String(e));
+            this.#logger.warn(
+                `列車に張った運用のダイヤの取得に失敗しました: ${error.name} ${error.message}`,
+            );
+            return [];
+        }
     }
 
     /**
@@ -167,41 +205,82 @@ export class TripBlockV3Service {
      * （docs/adr/0010-v3-include-and-fields.md）。
      */
     async findManyByFilter(params: {
-        calendarId: string;
+        /** 定期を渡すと、その子の運休日つき（と includeSpecials なら臨時）も束ねる */
+        calendarId?: string;
+        /** 渡した id をそのまま使う（子は引かない） */
+        calendarIds?: string[];
+        includeSpecials?: boolean;
         tripDirection: number;
         include?: unknown;
         fields?: unknown;
         bypassCache?: boolean;
     }): Promise<TripBlockDetailsDto[] | Record<string, unknown>[]> {
-        const { calendarId, tripDirection, include, fields, bypassCache } =
-            params;
+        const { tripDirection, include, fields, bypassCache } = params;
         // 不正な要求はキャッシュに触らせない
         const selection = parseSelection(
             { include, fields },
             TRIP_BLOCK_SELECTION_TREE,
         );
+        const calendarIds = await this.#expandCalendarIds(params, bypassCache);
         return this.sharedCache.getOrLoad<
             TripBlockDetailsDto[] | Record<string, unknown>[]
         >({
-            namespace: 'trip-blocks',
+            namespace: 'trip-blocks-v2',
             key: [
-                calendarId,
+                calendarIds.join(','),
                 tripDirection,
                 selectionCacheKey({ include, fields }),
             ],
-            tags: calendarCacheTags([calendarId]),
+            tags: calendarCacheTags(calendarIds),
             bypass: bypassCache,
             load: () =>
                 selection
                     ? this.tripBlockQuery.findManyByFilterWithSelection(
-                          { calendarId, tripDirection },
+                          { calendarIds, tripDirection },
                           selection,
                       )
                     : this.tripBlockQuery.findManyByFilter({
-                          calendarId,
+                          calendarIds,
                           tripDirection,
                       }),
         });
+    }
+
+    /** 取るカレンダーの id を昇順で返す */
+    async #expandCalendarIds(
+        params: {
+            calendarId?: string;
+            calendarIds?: string[];
+            includeSpecials?: boolean;
+        },
+        bypassCache?: boolean,
+    ): Promise<string[]> {
+        const { calendarId, calendarIds, includeSpecials } = params;
+        if (calendarIds) {
+            return [...new Set(calendarIds)].sort();
+        }
+        if (!calendarId) {
+            throw new UseCaseError(
+                'calendarId か calendarIds のどちらかを指定する',
+                { reason: 'calendar_not_specified' },
+            );
+        }
+        // 子の一覧も共有キャッシュに載せる。API 2 の書き込みは親の calendar:<id> を捨てるので、子が増減すれば外れる
+        const kinds: ('special' | 'cancellable')[] = includeSpecials
+            ? ['cancellable', 'special']
+            : ['cancellable'];
+        const children = await this.sharedCache.getOrLoad<string[]>({
+            namespace: 'calendar-children',
+            key: [calendarId, kinds.join(',')],
+            tags: calendarCacheTags([calendarId]),
+            bypass: bypassCache,
+            load: () =>
+                this.calendarQuery.findChildCalendarIds({
+                    parentCalendarId: calendarId,
+                    kinds,
+                }),
+        });
+        return [...new Set([calendarId, ...children])].sort();
     }
 
     /** `include`・`fields` があれば選んだ関連・列だけを返す（docs/adr/0010-v3-include-and-fields.md） */
@@ -229,10 +308,14 @@ export class TripBlockV3Service {
         );
         const domains = TripBlocksDomainBuilder.buildFromCreateDto(dtos);
         const result = await this.tripBlockCommand.bulkCreate(domains);
+        const linked = await this.#linkedOperationCalendarIds(
+            dtos.flatMap((o) => o.trips),
+        );
         await Promise.all([
-            this.#invalidateCalendars(
-                dtos.flatMap((o) => o.trips).map((t) => t.calendarId),
-            ),
+            this.#invalidateCalendars([
+                ...dtos.flatMap((o) => o.trips).map((t) => t.calendarId),
+                ...linked,
+            ]),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
         return result;
@@ -263,16 +346,23 @@ export class TripBlockV3Service {
             dto.trips.map(() => id),
             removedIds,
         );
+        // 書き換える前の運用のダイヤ（張り替えで消える結び付きの分）
+        const oldLinked = await this.#linkedOperationCalendarIds(
+            current?.trips ?? [],
+        );
         const domain = TripBlockDomainBuilder.buildFromReplaceDto({
             ...dto,
             id,
         });
         const result =
             await this.tripBlockCommand.replaceOneTripBlockByDomain(domain);
+        const newLinked = await this.#linkedOperationCalendarIds(dto.trips);
         await Promise.all([
             this.#invalidateCalendars([
                 ...(current?.trips ?? []).map((t) => t.calendarId),
                 ...dto.trips.map((t) => t.calendarId),
+                ...oldLinked,
+                ...newLinked,
             ]),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
@@ -304,6 +394,11 @@ export class TripBlockV3Service {
         // from は dto.tripId の列車を含む block として引いているので、列車は必ずある
         const trip = tripBlock.from.getTripByTripId(dto.tripId)!;
 
+        const linked = await this.#linkedOperationCalendarIds([
+            ...(tripBlockDto.from.trips ?? []),
+            ...(tripBlockDto.to.trips ?? []),
+        ]);
+
         tripBlock.from.removeTrip(trip);
         tripBlock.to.addTrip(trip);
 
@@ -318,12 +413,13 @@ export class TripBlockV3Service {
         }
 
         await Promise.all([
-            this.#invalidateCalendars(
-                [
+            this.#invalidateCalendars([
+                ...[
                     ...(tripBlockDto.from.trips ?? []),
                     ...(tripBlockDto.to.trips ?? []),
                 ].map((t) => t.calendarId),
-            ),
+                ...linked,
+            ]),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
         return result;
@@ -350,6 +446,10 @@ export class TripBlockV3Service {
         if (!trip) {
             throw new NotFoundException('Trip is not include this TripBlock.');
         }
+
+        const linked = await this.#linkedOperationCalendarIds(
+            tripBlockDto.trips ?? [],
+        );
 
         tripBlock.removeTrip(trip);
 
@@ -382,9 +482,10 @@ export class TripBlockV3Service {
         }
 
         await Promise.all([
-            this.#invalidateCalendars(
-                (tripBlockDto.trips ?? []).map((t) => t.calendarId),
-            ),
+            this.#invalidateCalendars([
+                ...(tripBlockDto.trips ?? []).map((t) => t.calendarId),
+                ...linked,
+            ]),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
         return result;

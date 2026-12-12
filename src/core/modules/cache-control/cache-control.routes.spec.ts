@@ -52,6 +52,7 @@ const TABLE: [AnyController, string, string][] = [
     [SpecialTimetableV3Controller, 'findMany', TIMETABLE],
     [SpecialTimetableV3Controller, 'findOne', TIMETABLE],
     [OperationV3Controller, 'findManyByCalendarId', TIMETABLE],
+    [OperationV3Controller, 'findManyActive', TIMETABLE],
     [OperationV3Controller, 'findManyWithTrips', TIMETABLE],
     [OperationV3Controller, 'findManyItineraryLinks', TIMETABLE],
     [OperationV3Controller, 'findManyNextSegmentCandidates', TIMETABLE],
@@ -96,8 +97,8 @@ const read = (controller: AnyController, method: string) =>
     );
 
 describe('v3 GET の Cache-Control', () => {
-    it('表は 34 本', () => {
-        expect(TABLE).toHaveLength(34);
+    it('表は 35 本', () => {
+        expect(TABLE).toHaveLength(35);
     });
 
     it.each(TABLE.map(([c, m, v]) => [`${c.name}.${m}`, c, m, v] as const))(

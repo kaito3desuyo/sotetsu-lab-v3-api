@@ -34,7 +34,6 @@ describe('TripQuery - findManyByStationIdWithSelection', () => {
             {
                 id: 't1',
                 tripNumber: '1001',
-                extraCalendarId: null,
                 times: [
                     { id: 'tm1', stationId: 'st1', departureTime: '05:00:00' },
                 ],
@@ -58,14 +57,14 @@ describe('TripQuery - findManyByStationIdWithSelection', () => {
             params,
             select({
                 include: '',
-                fields: { trip: 'tripNumber,extraCalendarId' },
+                fields: { trip: 'tripNumber,calendarId' },
             }),
         );
 
         expect(qb.select).toHaveBeenCalledWith([
             'trip.id',
             'trip.tripNumber',
-            'trip.extraCalendarId',
+            'trip.calendarId',
         ]);
         expect(qb.innerJoin).toHaveBeenCalledWith(
             'trip.times',

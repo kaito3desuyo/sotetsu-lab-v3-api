@@ -29,7 +29,6 @@ const validTripBlock = () => ({
             depotIn: false,
             depotOut: false,
             calendarId: null,
-            extraCalendarId: null,
             times: [
                 {
                     stationId: ID,
