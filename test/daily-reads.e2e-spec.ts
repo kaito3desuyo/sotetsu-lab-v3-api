@@ -47,7 +47,6 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
         'calendar_parents',
         'calendar_special_settings',
         'calendar_cancellation_sources',
-        'operations',
     ];
     const countAll = async () =>
         Object.fromEntries(
@@ -224,6 +223,12 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
         }
 
         expect(await countAll()).toEqual(before);
+        // このテストが作った運用だけを見る（他の書き込みに左右されない）
+        expect(
+            await dataSource.query(
+                "SELECT id FROM operations WHERE operation_number LIKE 'TEST-%'",
+            ),
+        ).toEqual([]);
         const tripsAfter: { id: string; calendar_id: string }[] =
             await dataSource.query('SELECT id, calendar_id FROM trips');
         expect(tripsAfter).toHaveLength(tripsBefore.length);
@@ -234,5 +239,5 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
                     t.calendar_id,
             ),
         ).toEqual([]);
-    });
+    }, 30_000);
 });

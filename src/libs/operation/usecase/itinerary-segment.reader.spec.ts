@@ -42,7 +42,8 @@ describe('ItinerarySegmentReader', () => {
                 ),
         };
         const getOrLoad = vi.fn(
-            async (params: { load: () => Promise<unknown> }) => params.load(),
+            async (params: { key: string[]; load: () => Promise<unknown> }) =>
+                params.load(),
         );
         const reader = new ItinerarySegmentReader(
             query as unknown as ItinerarySegmentQuery,
@@ -55,7 +56,7 @@ describe('ItinerarySegmentReader', () => {
 
         expect(result).toEqual([{ id: 'seg-a' }, { id: 'seg-b' }]);
         expect(getOrLoad).toHaveBeenCalledTimes(2);
-        expect(getOrLoad.mock.calls.map(([p]) => (p as any).key)).toEqual([
+        expect(getOrLoad.mock.calls.map(([p]) => p.key)).toEqual([
             ['a'],
             ['b'],
         ]);
