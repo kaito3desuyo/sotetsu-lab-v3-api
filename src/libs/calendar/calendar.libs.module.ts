@@ -7,6 +7,7 @@ import { CalendarSpecialSettingModel } from './infrastructure/models/calendar-sp
 import { CalendarDateModel } from './infrastructure/models/calendar-date.model.js';
 import { CalendarModel } from './infrastructure/models/calendar.model.js';
 import { CalendarDateQuery } from './infrastructure/queries/calendar-date.query.js';
+import { CalendarRepository } from './infrastructure/repositories/calendar.repository.js';
 import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
 
 @Module({
@@ -19,7 +20,17 @@ import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
             CalendarSpecialSettingModel,
         ]),
     ],
-    exports: [CalendarQuery, CalendarDateQuery, CalendarDateCommand],
-    providers: [CalendarQuery, CalendarDateQuery, CalendarDateCommand],
+    exports: [
+        CalendarQuery,
+        CalendarDateQuery,
+        CalendarDateCommand,
+        CalendarRepository,
+    ],
+    providers: [
+        CalendarQuery,
+        CalendarDateQuery,
+        CalendarDateCommand,
+        CalendarRepository,
+    ],
 })
 export class CalendarLibsModule {}
