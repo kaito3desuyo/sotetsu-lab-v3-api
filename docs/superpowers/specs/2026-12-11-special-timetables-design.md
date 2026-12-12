@@ -26,7 +26,7 @@
 | 臨時ダイヤ | special | 増発・延長版・時刻変更版の列車が入る。運転日を type1 で 1 日ずつ持つ |
 | 運休日つきダイヤ | cancellable | 親の定期ダイヤの写しに、運休日（type2）を足したもの。臨時の日に運休になる定期列車を移しておく入れ物。利用者には見せない |
 
-domain のクラスは `RegularCalendar`・`SpecialCalendar`・`CancellableCalendar` にする。集約ルートはカレンダー 1 行で、3 つは共通の `Calendar` を継承する。calendar_dates とサブテーブルの行は、どれも持ち主のカレンダーが 1 つに決まるので、その集約に入れる。カレンダーをまたぐ決まり（運休日つきの作り直し・同じ日の replace の重なり・運用番号のぶつかり・列車の付け替え）は、ドメインサービス `TimetableService` が 1 トランザクションの中で守る（2026-12-12 ユーザーと決めた）。
+domain のクラスは `RegularCalendar`・`SpecialCalendar`・`CancellableCalendar` にする。集約ルートはカレンダー 1 行で、3 つは共通の `Calendar` を継承する。calendar_dates とサブテーブルの行は、どれも持ち主のカレンダーが 1 つに決まるので、その集約に入れる。カレンダーをまたぐ決まり（運休日つきの作り直し・同じ日の replace の重なり・運用番号のぶつかり・列車の付け替え）は、ドメインサービス `TimetablePolicy`（I/O を持たない）で確かめ、読み書きとトランザクションは usecase の service が持つ（2026-12-12 ユーザーと決めた）。
 
 GTFS のメインテーブル（`calendars`・`calendar_dates`）には列を足さない（2026-10-21 ユーザー指示）。関係と設定は次の 3 つのサブテーブルに持つ。もとの設計の `calendars.parent_calendar_id` と、組の表（`calendar_groups`・`calendar_group_members`）は作らない。3 つとも主キーは別の `id`（uuid）で、`created_at`・`updated_at`（timestamptz(3)）を持つ（2026-12-11 ユーザー指示）。
 
