@@ -10,6 +10,7 @@ import { CalendarDateQuery } from './infrastructure/queries/calendar-date.query.
 import { CalendarRepository } from './infrastructure/repositories/calendar.repository.js';
 import { TripLibsModule } from '../trip/trip.libs.module.js';
 import { TimetableSnapshotLoader } from './usecase/timetable-snapshot.loader.js';
+import { DailyTimetableReader } from './usecase/daily-timetable.reader.js';
 import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
 
 @Module({
@@ -29,6 +30,7 @@ import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
         CalendarDateCommand,
         CalendarRepository,
         TimetableSnapshotLoader,
+        DailyTimetableReader,
     ],
     providers: [
         CalendarQuery,
@@ -36,6 +38,7 @@ import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
         CalendarDateCommand,
         CalendarRepository,
         TimetableSnapshotLoader,
+        DailyTimetableReader,
     ],
 })
 export class CalendarLibsModule {}
