@@ -1,6 +1,7 @@
 import type { MockedFunction } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { ItinerarySegmentReader } from './itinerary-segment.reader.js';
 import { OperationCurrentPositionReader } from './operation-current-position.reader.js';
@@ -606,6 +607,13 @@ describe('OperationV3Service - read-model の fields', () => {
                 include: 'previous',
             }),
         ).rejects.toThrow(BadRequestException);
+    });
+
+    it('calendarId も date も無ければ UnexpectedError（黙って空を返さない）', async () => {
+        await expect(service.findManyItineraryLinks({})).rejects.toThrow(
+            UnexpectedError,
+        );
+        expect(mockDailyTimetableReader.resolve).not.toHaveBeenCalled();
     });
 
     it('次の運用の候補: fields で削る', async () => {

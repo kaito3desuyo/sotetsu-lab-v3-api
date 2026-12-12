@@ -70,4 +70,34 @@ describe('DailyTimetableReader', () => {
         const result = await reader.resolve('2027-04-01');
         expect(result?.regulars[0].id).toBe('NEW');
     });
+
+    it('入力が id の昇順でなくても、tripCalendarIds と operationCalendarIds は昇順', async () => {
+        const { reader } = createReader([
+            calendar({ id: 'R', kind: 'regular' }),
+            calendar({
+                id: 'C',
+                kind: 'cancellable',
+                parentCalendarIds: ['R'],
+            }),
+            calendar({
+                id: 'A',
+                kind: 'special',
+                parentCalendarIds: ['R'],
+                operationMode: 'append',
+            }),
+        ]);
+        const result = await reader.resolve('2026-12-12');
+        expect(result?.tripCalendarIds).toEqual(['A', 'C', 'R']);
+        expect(result?.operationCalendarIds).toEqual(['A', 'R']);
+    });
+
+    it('同じ id が 2 回入っても重ならない', async () => {
+        const { reader } = createReader([
+            calendar({ id: 'R', kind: 'regular' }),
+            calendar({ id: 'R', kind: 'regular' }),
+        ]);
+        const result = await reader.resolve('2026-12-12');
+        expect(result?.tripCalendarIds).toEqual(['R']);
+        expect(result?.operationCalendarIds).toEqual(['R']);
+    });
 });

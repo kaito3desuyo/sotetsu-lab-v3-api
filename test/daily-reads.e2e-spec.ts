@@ -11,11 +11,18 @@ import { CalendarRepository } from '../src/libs/calendar/infrastructure/reposito
 import { DailyTimetableReader } from '../src/libs/calendar/usecase/daily-timetable.reader.js';
 import { SpecialTimetableV3Service } from '../src/libs/calendar/usecase/special-timetable.v3.service.js';
 import { TimetableSnapshotLoader } from '../src/libs/calendar/usecase/timetable-snapshot.loader.js';
+import { CdnInvalidation } from '../src/core/modules/cdn-invalidation/cdn-invalidation.js';
+import { SharedCache } from '../src/core/modules/shared-cache/shared-cache.js';
+import { SocketSignal } from '../src/core/modules/socket-signal/socket-signal.js';
+import { TripBlockCommand } from '../src/libs/trip-block/infrastructure/commands/trip-block.command.js';
 import { TripBlockModel } from '../src/libs/trip-block/infrastructure/models/trip-block.model.js';
 import { TripBlockQuery } from '../src/libs/trip-block/infrastructure/queries/trip-block.query.js';
 import { TripBlockV3Service } from '../src/libs/trip-block/usecase/trip-block.v3.service.js';
 import { OperationModel } from '../src/libs/operation/infrastructure/models/operation.model.js';
 import { OperationQuery } from '../src/libs/operation/infrastructure/queries/operation.query.js';
+import { ItinerarySegmentQuery } from '../src/libs/operation/infrastructure/queries/itinerary-segment.query.js';
+import { ItinerarySegmentReader } from '../src/libs/operation/usecase/itinerary-segment.reader.js';
+import { OperationCurrentPositionReader } from '../src/libs/operation/usecase/operation-current-position.reader.js';
 import { OperationV3Service } from '../src/libs/operation/usecase/operation.v3.service.js';
 import { TripCalendarCommand } from '../src/libs/trip/infrastructure/commands/trip-calendar.command.js';
 
@@ -86,18 +93,21 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
                 manager.getRepository(CalendarSpecialSettingModel),
             );
             const reader = new DailyTimetableReader(calendarQuery);
+            // 列車の取得は使わない依存を呼ばないので、空の stub を型だけ付けて渡す
+            const unused = <T extends object>(): T => ({}) as T;
+            const passThroughCache = {
+                getOrLoad: async <V>({ load }: { load: () => Promise<V> }) =>
+                    load(),
+            } as unknown as SharedCache;
             const tripBlockService = new TripBlockV3Service(
-                {} as never,
+                unused<TripBlockCommand>(),
                 new TripBlockQuery(manager.getRepository(TripBlockModel)),
-                {} as never,
-                {} as never,
-                {} as never,
-                {
-                    getOrLoad: async ({ load }: { load: () => unknown }) =>
-                        load(),
-                } as never,
+                unused<ItinerarySegmentQuery>(),
+                unused<SocketSignal>(),
+                unused<CdnInvalidation>(),
+                passThroughCache,
                 calendarQuery,
-                {} as never,
+                unused<OperationQuery>(),
             );
 
             // 定期 R と、R の列車が 2 本以上ある block を引く
@@ -157,7 +167,7 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
             expect(cancellableId).not.toBe(regularId);
 
             const tripIdsOf = (
-                result: { trips?: { id: string }[] }[] | Record<string, any>[],
+                result: { id?: unknown; trips?: unknown }[],
             ): string[] =>
                 result
                     .filter((b) => b.id === blockId)
@@ -208,8 +218,8 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
             );
             const operationService = new OperationV3Service(
                 new OperationQuery(operationRepository),
-                {} as never,
-                {} as never,
+                unused<ItinerarySegmentReader>(),
+                unused<OperationCurrentPositionReader>(),
                 reader,
             );
             const active = (await operationService.findManyActive({

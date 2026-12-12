@@ -89,6 +89,17 @@ describe('resolveDailyOperationCalendarIds', () => {
         ).toEqual(['S']);
     });
 
+    it('同じ親を持つ replace の臨時が 2 つ・定期が 2 回入っていても、重ならず昇順で返す', () => {
+        expect(
+            resolveDailyOperationCalendarIds([
+                regular('R'),
+                regular('R'),
+                special('S2', ['R'], 'replace'),
+                special('S1', ['R'], 'replace'),
+            ]),
+        ).toEqual(['S1', 'S2']);
+    });
+
     it('空なら []', () => {
         expect(resolveDailyOperationCalendarIds([])).toEqual([]);
     });

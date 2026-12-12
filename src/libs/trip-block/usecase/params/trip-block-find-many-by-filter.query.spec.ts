@@ -254,4 +254,20 @@ describe('TripBlockFindManyByFilterQuery', () => {
             expect(none.includeSpecials).toBeUndefined();
         });
     });
+
+    it('calendarId と calendarIds の両方があり、calendarId が UUID でないときも calendarId の検証エラーになる', async () => {
+        const query = plainToInstance(TripBlockFindManyByFilterQuery, {
+            calendarId: 'not-a-uuid',
+            calendarIds: CALENDAR_ID,
+            tripDirection: '1',
+        });
+
+        const errors = await validate(query);
+
+        const constraints = Object.keys(
+            errors.find((e) => e.property === 'calendarId')?.constraints ?? {},
+        );
+        expect(constraints).toContain('notWithCalendarIds');
+        expect(constraints).toContain('isUuid');
+    });
 });

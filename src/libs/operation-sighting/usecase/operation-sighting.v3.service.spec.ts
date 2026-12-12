@@ -37,6 +37,13 @@ vi.mock('../infrastructure/command/formation-cache-lock.js', () => ({
 }));
 const mockLock = vi.mocked(lockFormationCache);
 
+/** calendarId を持つ運用の最小の形 */
+const opOf = (id: string, operationNumber: string, calendarId = 'cal-1') => ({
+    id,
+    operationNumber,
+    calendarId,
+});
+
 type AnyMock = MockedFunction<(...args: any[]) => any>;
 
 const mockManager: any = {};
@@ -372,10 +379,7 @@ describe('OperationSightingV3Service - 編成ごとの lock', () => {
         );
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-100', operationNumber: '100' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-100', '100'),
             ],
         );
         mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
@@ -560,10 +564,7 @@ describe('OperationSightingV3Service - post', () => {
     it('休車（100番）は始発時刻を持たないため、始発時刻の検証を行わずに投稿できる', async () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-100', operationNumber: '100' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-100', '100'),
             ],
         );
         mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
@@ -582,10 +583,7 @@ describe('OperationSightingV3Service - post', () => {
     it('休車（100番）は早朝の時刻でも投稿できる', async () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-100', operationNumber: '100' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-100', '100'),
             ],
         );
         mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
@@ -604,10 +602,7 @@ describe('OperationSightingV3Service - post', () => {
     it('通常運用で始発時刻が特定できない場合はエラーになる', async () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-11', operationNumber: '11' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-11', '11'),
             ],
         );
         mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
@@ -626,10 +621,7 @@ describe('OperationSightingV3Service - post', () => {
     it('通常運用で始発時刻の30分前より早い場合はエラーになる', async () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-11', operationNumber: '11' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-11', '11'),
             ],
         );
         mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
@@ -676,10 +668,7 @@ describe('OperationSightingV3Service - post', () => {
         beforeEach(() => {
             mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
                 [
-                    {
-                        ...{ id: 'op-12K', operationNumber: '12K' },
-                        calendarId: 'cal-1',
-                    },
+                    opOf('op-12K', '12K'),
                 ],
             );
             mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
@@ -769,10 +758,7 @@ describe('OperationSightingV3Service - post', () => {
         it('乗り移りで始まらない運用は、今の始発の 30 分前の判定のまま', async () => {
             mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
                 [
-                    {
-                        ...{ id: 'op-12K', operationNumber: '12K' },
-                        calendarId: 'cal-1',
-                    },
+                    opOf('op-12K', '12K'),
                 ],
             );
             mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([
@@ -802,10 +788,7 @@ describe('OperationSightingV3Service - post', () => {
     it('post: 投稿者を同じトランザクションで記録し、保存の後に sighting の合図を送る', async () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-100', operationNumber: '100' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-100', '100'),
             ],
         );
         mockSave.mockResolvedValue({ operationSightingId: 'new-id' });
@@ -827,10 +810,7 @@ describe('OperationSightingV3Service - post', () => {
             vi.setSystemTime(new Date(NOW));
             mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
                 [
-                    {
-                        ...{ id: 'op-100', operationNumber: '100' },
-                        calendarId: 'cal-1',
-                    },
+                    opOf('op-100', '100'),
                 ],
             );
         });
@@ -969,10 +949,7 @@ describe('OperationSightingV3Service - post', () => {
     it('post: userId が null なら投稿者を記録せず、合図は送る', async () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-100', operationNumber: '100' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-100', '100'),
             ],
         );
         mockSave.mockResolvedValue({ operationSightingId: 'new-id' });
@@ -987,10 +964,7 @@ describe('OperationSightingV3Service - post', () => {
     it('post: userId と ip があればトランザクションの中で recordPost を呼ぶ', async () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-100', operationNumber: '100' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-100', '100'),
             ],
         );
         mockSave.mockResolvedValue({ operationSightingId: 'new-id' });
@@ -1028,10 +1002,7 @@ describe('OperationSightingV3Service - post', () => {
     it('post: 投稿の記録を書いたら commit の後に purgeExpiredIfDue を呼ぶ', async () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-100', operationNumber: '100' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-100', '100'),
             ],
         );
         mockSave.mockResolvedValue({ operationSightingId: 'new-id' });
@@ -1057,10 +1028,7 @@ describe('OperationSightingV3Service - post', () => {
     it('post: ip が null なら recordPost も purge も呼ばないが投稿は保存する', async () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-100', operationNumber: '100' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-100', '100'),
             ],
         );
         mockSave.mockResolvedValue({ operationSightingId: 'new-id' });
@@ -1080,10 +1048,7 @@ describe('OperationSightingV3Service - post', () => {
     it('post: userId が null（匿名）なら ip があっても recordPost も purge も呼ばない', async () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-100', operationNumber: '100' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-100', '100'),
             ],
         );
         mockSave.mockResolvedValue({ operationSightingId: 'new-id' });
@@ -1101,10 +1066,7 @@ describe('OperationSightingV3Service - post', () => {
     it('post: 保存に失敗したら合図を送らない', async () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-100', operationNumber: '100' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-100', '100'),
             ],
         );
         mockSave.mockRejectedValue(new Error('db down'));
@@ -1159,10 +1121,7 @@ describe('OperationSightingV3Service - 過去の日の目撃の CDN 失効', () 
         mockDaily.resolve.mockResolvedValue(dailyOf('cal-1'));
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [
-                {
-                    ...{ id: 'op-100', operationNumber: '100' },
-                    calendarId: 'cal-1',
-                },
+                opOf('op-100', '100'),
             ],
         );
         mockFormationQuery.findOneByAgencyIdAndFormationNumberAndDate.mockResolvedValue(
