@@ -59,7 +59,10 @@ export class OperationQuery {
             .where('operation.calendar_id IN (:...calendarIds)', {
                 calendarIds,
             })
-            .orderBy('length(operation.operation_number)')
+            .orderBy(
+                "regexp_replace(operation.operation_number , '\\d', '', 'g')",
+            )
+            .addOrderBy('length(operation.operation_number)')
             .addOrderBy('operation.operation_number')
             .getMany();
 

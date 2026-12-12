@@ -162,9 +162,14 @@ describe('OperationQuery - findManyByCalendarIds', () => {
             { calendarIds: ['cal-1', 'cal-sp'] },
         );
         expect(currentQueryBuilder.orderBy).toHaveBeenCalledWith(
+            "regexp_replace(operation.operation_number , '\\d', '', 'g')",
+        );
+        expect(currentQueryBuilder.addOrderBy).toHaveBeenNthCalledWith(
+            1,
             'length(operation.operation_number)',
         );
-        expect(currentQueryBuilder.addOrderBy).toHaveBeenCalledWith(
+        expect(currentQueryBuilder.addOrderBy).toHaveBeenNthCalledWith(
+            2,
             'operation.operation_number',
         );
         expect(result).toHaveLength(1);
