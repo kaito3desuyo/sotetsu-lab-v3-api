@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
-import { UseCaseError } from '../../../../core/classes/custom-error.js';
+import { UnexpectedError } from '../../../../core/classes/unexpected-error.js';
 import { UniqueEntityId } from '../../../../core/classes/unique-entity-id.js';
 import { OperationModel } from '../../../operation/infrastructure/models/operation.model.js';
 import { TripModel } from '../../../trip/infrastructure/models/trip.model.js';
@@ -113,6 +113,17 @@ export class CalendarRepository {
                 hasSpecialSetting: setting !== undefined,
                 parentCount: parentIds.length,
             });
+            if (kind === 'special' && parentIds.length === 0) {
+                throw new UnexpectedError('臨時のカレンダーに親がありません', {
+                    calendarId: model.id,
+                });
+            }
+            if (kind === 'cancellable' && parentIds.length !== 1) {
+                throw new UnexpectedError(
+                    '運休日つきのカレンダーの親が 1 つではありません',
+                    { calendarId: model.id, parentIds },
+                );
+            }
             if (kind === 'special' && setting) {
                 return SpecialCalendar.reconstruct(
                     {
@@ -237,7 +248,7 @@ export class CalendarRepository {
         const id = calendar.id.value;
         const { props } = calendar;
         if (props.rule.startDate === null) {
-            throw new UseCaseError('カレンダーの開始日が空です', {
+            throw new UnexpectedError('カレンダーの開始日が空です', {
                 calendarId: id,
             });
         }

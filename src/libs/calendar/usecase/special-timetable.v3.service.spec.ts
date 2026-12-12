@@ -27,8 +27,15 @@ const regular = () =>
         new UniqueEntityId(R1),
     );
 
+const LOCK = "query:SELECT pg_advisory_xact_lock(hashtext('timetable-write'))";
+
 describe('SpecialTimetableV3Service', () => {
-    const manager = { tag: 'manager' };
+    const manager = {
+        tag: 'manager',
+        query: vi.fn(async (sql: string) => {
+            calls.push(`query:${sql}`);
+        }),
+    };
     let calls: string[];
     let snapshot: TimetableSnapshot;
     let deps: ReturnType<typeof makeDeps>;
@@ -124,6 +131,7 @@ describe('SpecialTimetableV3Service', () => {
         });
         expect(calls).toEqual([
             'begin',
+            LOCK,
             'load',
             'save:special',
             'moveTrips',
@@ -179,8 +187,9 @@ describe('SpecialTimetableV3Service', () => {
             tripIds: ['t1'],
             dates: ['2027-03-20'],
         });
-        expect(calls.slice(0, 5)).toEqual([
+        expect(calls.slice(0, 6)).toEqual([
             'begin',
+            LOCK,
             'load',
             'save:cancellable',
             'moveTrips',
@@ -234,14 +243,53 @@ describe('SpecialTimetableV3Service', () => {
 
         await service.deleteOneById(special.id.value);
 
-        expect(calls.slice(0, 5)).toEqual([
+        expect(calls.slice(0, 6)).toEqual([
             'begin',
+            LOCK,
             'load',
             'moveTrips',
             'delete:special',
             'commit',
         ]);
         expect(deps.socket.send).toHaveBeenCalledWith({ type: 'timetable' });
+    });
+
+    it('DELETE は置き換えた列車が運休日つきに残っていても、列車を親へ戻して運休日つきを消し、親の失効タグを出す', async () => {
+        const special = SpecialCalendar.create({
+            serviceId: 's',
+            calendarName: '臨時',
+            parents: [snapshot.regulars[0]],
+            operationMode: 'append',
+            operatingDates: ['2027-03-20'],
+        });
+        const cancel = CancellableCalendar.createFor(snapshot.regulars[0], [
+            special,
+        ]);
+        snapshot.specials = [special];
+        snapshot.cancellables = [cancel];
+        snapshot.tripCalendarIds = new Map([['t1', cancel.id.value]]);
+        deps.repository.findById.mockResolvedValue(special);
+        deps.repository.countUsage.mockResolvedValue({
+            tripCount: 0,
+            operationCount: 0,
+        });
+
+        await expect(
+            service.deleteOneById(special.id.value),
+        ).resolves.toBeUndefined();
+
+        expect(deps.trips.moveTrips).toHaveBeenCalledWith(manager, [
+            { tripId: 't1', calendarId: R1 },
+        ]);
+        const deletedKinds = deps.repository.delete.mock.calls.map(
+            (c) => (c[1] as unknown as { id: { value: string } }).id.value,
+        );
+        expect(deletedKinds).toEqual(
+            expect.arrayContaining([cancel.id.value, special.id.value]),
+        );
+        expect(deps.cdn.invalidate).toHaveBeenCalledWith({
+            tags: expect.arrayContaining([`calendar:${R1}`]),
+        });
     });
 
     it('update・deleteOneById・setReplacedTrips は臨時でない id を 422 にする', async () => {

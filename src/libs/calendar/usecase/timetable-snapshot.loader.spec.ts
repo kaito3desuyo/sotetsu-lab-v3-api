@@ -55,18 +55,27 @@ describe('TimetableSnapshotLoader', () => {
     function build() {
         const calls: string[] = [];
         const repository = {
-            findManyByIds: vi.fn(async () => {
-                calls.push('lock');
-                return [regular('r1'), regular('r2')];
+            findManyByIds: vi.fn(async (_m: unknown, ids: string[]) => {
+                calls.push(`lock:${ids.join(',')}`);
+                return ids.map((id) => regular(id));
             }),
             findChildren: vi.fn(async (_m: unknown, id: string) => {
                 calls.push(`children:${id}`);
-                return id === 'r1'
-                    ? {
-                          specials: [special('sp1', ['r1'], ['2027-01-02'])],
-                          cancellables: [cancellable('cn1', 'r1', ['sp1'])],
-                      }
-                    : { specials: [], cancellables: [] };
+                if (id === 'r1') {
+                    return {
+                        specials: [special('sp1', ['r1'], ['2027-01-02'])],
+                        cancellables: [cancellable('cn1', 'r1', ['sp1'])],
+                    };
+                }
+                if (id === 'r3') {
+                    return {
+                        specials: [
+                            special('sp3', ['r1', 'r3'], ['2027-01-03']),
+                        ],
+                        cancellables: [],
+                    };
+                }
+                return { specials: [], cancellables: [] };
             }),
             findSpecialsActiveOn: vi.fn(async () => [
                 special('sp1', ['r1'], ['2027-01-02']),
@@ -96,10 +105,41 @@ describe('TimetableSnapshotLoader', () => {
             ['r1', 'r2'],
             { lock: true },
         );
-        expect(calls[0]).toBe('lock');
         expect(calls.indexOf('trips')).toBeGreaterThan(
-            calls.indexOf('children:r1'),
+            calls.indexOf('lock:r1,r2'),
         );
+        // ロックのあとで子を読み直す
+        expect(calls.lastIndexOf('children:r1')).toBeGreaterThan(
+            calls.indexOf('lock:r1,r2'),
+        );
+    });
+
+    it('子の臨時のほかの親も、昇順でまとめて FOR UPDATE して regulars に入れる', async () => {
+        const { loader, repository } = build();
+        // r1 の子 sp1 は r1 だけ。r3 を指定すると sp3 の親は r1 と r3
+        const snapshot = await loader.load(manager, ['r3']);
+        expect(repository.findManyByIds).toHaveBeenNthCalledWith(
+            1,
+            manager,
+            ['r1', 'r3'],
+            { lock: true },
+        );
+        expect(snapshot.regulars.map((r) => r.id.value)).toEqual([
+            'r1',
+            'r3',
+            'r9',
+        ]);
+    });
+
+    it('関わる日の臨時の親の定期も regulars に入れる', async () => {
+        const { loader, repository } = build();
+        const snapshot = await loader.load(manager, ['r1']);
+        expect(repository.findManyByIds).toHaveBeenLastCalledWith(
+            manager,
+            ['r9'],
+            { lock: true },
+        );
+        expect(snapshot.regulars.map((r) => r.id.value)).toEqual(['r1', 'r9']);
     });
 
     it('運休日つきの全列車と、指定された列車を tripCalendarIds に入れる', async () => {
@@ -123,7 +163,11 @@ describe('TimetableSnapshotLoader', () => {
         const snapshot = await loader.load(manager, ['r1', 'r2'], {
             dates: ['2027-01-09'],
         });
-        expect(snapshot.regulars.map((r) => r.id.value)).toEqual(['r1', 'r2']);
+        expect(snapshot.regulars.map((r) => r.id.value)).toEqual([
+            'r1',
+            'r2',
+            'r9',
+        ]);
         expect(snapshot.specials.map((s) => s.id.value)).toEqual([
             'sp1',
             'sp9',

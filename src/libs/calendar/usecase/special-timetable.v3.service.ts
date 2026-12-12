@@ -18,10 +18,11 @@ import { SpecialTimetableDetailsDto } from './dtos/special-timetable-details.dto
 import { UpdateSpecialTimetableDto } from './dtos/update-special-timetable.dto.js';
 import { persistTimetableChanges } from './persist-timetable-changes.js';
 import { TimetableSnapshotLoader } from './timetable-snapshot.loader.js';
+import { lockTimetableWrites } from './timetable-write-lock.js';
 
 /**
  * 臨時ダイヤの書き込み。どれも 1 トランザクションで、
- * 定期を FOR UPDATE で押さえる → 読む → TimetablePolicy → 書く の順。
+ * 最初に書き込みの直列化のロック → 定期を FOR UPDATE で押さえる → 読む → TimetablePolicy → 書く の順。
  * 失効と socket への合図はコミットのあとだけ。
  */
 @Injectable()
@@ -52,6 +53,7 @@ export class SpecialTimetableV3Service {
     ): Promise<SpecialTimetableDetailsDto> {
         const { special, changes } = await this.dataSource.transaction(
             async (manager) => {
+                await lockTimetableWrites(manager);
                 const snapshot = await this.snapshotLoader.load(
                     manager,
                     dto.parentCalendarIds,
@@ -71,6 +73,7 @@ export class SpecialTimetableV3Service {
         dto: UpdateSpecialTimetableDto,
     ): Promise<SpecialTimetableDetailsDto> {
         const changes = await this.dataSource.transaction(async (manager) => {
+            await lockTimetableWrites(manager);
             const current = await this.#findSpecial(manager, id);
             const snapshot = await this.snapshotLoader.load(
                 manager,
@@ -92,6 +95,7 @@ export class SpecialTimetableV3Service {
 
     async deleteOneById(id: string): Promise<void> {
         const changes = await this.dataSource.transaction(async (manager) => {
+            await lockTimetableWrites(manager);
             const current = await this.#findSpecial(manager, id);
             const snapshot = await this.snapshotLoader.load(
                 manager,
@@ -111,6 +115,7 @@ export class SpecialTimetableV3Service {
         tripIds: string[],
     ): Promise<SpecialTimetableDetailsDto> {
         const changes = await this.dataSource.transaction(async (manager) => {
+            await lockTimetableWrites(manager);
             const current = await this.#findSpecial(manager, id);
             const snapshot = await this.snapshotLoader.load(
                 manager,

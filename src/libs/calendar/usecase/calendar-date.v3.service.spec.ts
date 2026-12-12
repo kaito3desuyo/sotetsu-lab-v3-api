@@ -35,7 +35,10 @@ describe('CalendarDateV3Service', () => {
     let socketSend: Mock;
     let mockInvalidate: Mock;
     let snapshot: TimetableSnapshot;
-    const manager = { tag: 'manager' };
+    const manager = {
+        tag: 'manager',
+        query: vi.fn(async () => undefined),
+    };
 
     beforeEach(async () => {
         findMany = vi.fn();

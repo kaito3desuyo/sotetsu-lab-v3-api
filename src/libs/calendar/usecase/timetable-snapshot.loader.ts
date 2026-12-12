@@ -11,7 +11,8 @@ import { CalendarRepository } from '../infrastructure/repositories/calendar.repo
 
 /**
  * TimetablePolicy に渡すスナップショットを読む。
- * 順番は、関わる定期を FOR UPDATE で押さえる → 子・関わる日の臨時・運用番号・列車を読む。
+ * 順番は、子のほかの親を集める → 関わる定期の全部を id の昇順で FOR UPDATE → 子を読み直す →
+ * 関わる日の臨時・その親の定期・運用番号・列車を読む。書き込みの直列化のロックは呼び出し側が先に取る。
  * 呼び出し側のトランザクションの manager で動く。
  */
 @Injectable()
@@ -26,19 +27,32 @@ export class TimetableSnapshotLoader {
         regularIds: string[],
         options: { tripIds?: string[]; dates?: string[] } = {},
     ): Promise<TimetableSnapshot> {
-        const ids = [...new Set(regularIds)].sort();
+        // 1. 指定された定期の子の、ほかの親を（ロックなしで）集める
+        const wanted = new Set(regularIds);
+        for (const id of [...wanted]) {
+            const children = await this.calendarRepository.findChildren(
+                manager,
+                id,
+            );
+            for (const s of children.specials) {
+                for (const p of s.props.parentIds) wanted.add(p);
+            }
+        }
+        // 2. 全部を id の昇順で FOR UPDATE
         const locked = await this.calendarRepository.findManyByIds(
             manager,
-            ids,
+            [...wanted].sort(),
             { lock: true },
         );
-        const regulars = locked.filter(
-            (c): c is RegularCalendar => c instanceof RegularCalendar,
-        );
+        const regularMap = new Map<string, RegularCalendar>();
+        for (const c of locked) {
+            if (c instanceof RegularCalendar) regularMap.set(c.id.value, c);
+        }
 
+        // 3. ロックのあとで子を読み直す
         const specials = new Map<string, SpecialCalendar>();
         const cancellables = new Map<string, CancellableCalendar>();
-        for (const regular of regulars) {
+        for (const regular of regularMap.values()) {
             const children = await this.calendarRepository.findChildren(
                 manager,
                 regular.id.value,
@@ -60,6 +74,25 @@ export class TimetableSnapshotLoader {
         for (const s of active) {
             if (!specials.has(s.id.value)) specials.set(s.id.value, s);
         }
+
+        // 4. 読んだ臨時の親の定期を、まだなら足す（検査が親の全部を見られるように）
+        const missing = new Set<string>();
+        for (const s of specials.values()) {
+            for (const p of s.props.parentIds) {
+                if (!regularMap.has(p)) missing.add(p);
+            }
+        }
+        if (missing.size > 0) {
+            const more = await this.calendarRepository.findManyByIds(
+                manager,
+                [...missing].sort(),
+                { lock: true },
+            );
+            for (const c of more) {
+                if (c instanceof RegularCalendar) regularMap.set(c.id.value, c);
+            }
+        }
+        const regulars = [...regularMap.values()];
 
         const operationNumbers =
             await this.calendarRepository.findOperationNumbers(manager, [

@@ -1,6 +1,9 @@
 import type { EntityManager } from 'typeorm';
+import { UnexpectedError } from '../../../../core/classes/unexpected-error.js';
+import { UniqueEntityId } from '../../../../core/classes/unique-entity-id.js';
 import {
     CancellableCalendar,
+    RegularCalendar,
     SpecialCalendar,
 } from '../../domain/calendar.domain.js';
 import { CalendarCancellationSourceModel } from '../models/calendar-cancellation-source.model.js';
@@ -150,6 +153,29 @@ describe('CalendarRepository.findById', () => {
         expect(calendar.props.sourceSpecialIds).toEqual([SPECIAL_ID]);
     });
 
+    it('親が 0 の臨時は UnexpectedError', async () => {
+        const { manager } = fakeManager({
+            calendars: [calendarRow(SPECIAL_ID, '花博臨')],
+            settings: [{ calendarId: SPECIAL_ID, operationMode: 'append' }],
+        });
+        await expect(
+            new CalendarRepository().findById(manager, SPECIAL_ID),
+        ).rejects.toBeInstanceOf(UnexpectedError);
+    });
+
+    it('親が 2 つ以上の運休日つきは UnexpectedError', async () => {
+        const { manager } = fakeManager({
+            calendars: [calendarRow(CANCELLABLE_ID, '運休日つき')],
+            parents: [
+                { calendarId: CANCELLABLE_ID, parentCalendarId: REGULAR_ID },
+                { calendarId: CANCELLABLE_ID, parentCalendarId: SPECIAL_ID },
+            ],
+        });
+        await expect(
+            new CalendarRepository().findById(manager, CANCELLABLE_ID),
+        ).rejects.toBeInstanceOf(UnexpectedError);
+    });
+
     it('行が無ければ null を返す', async () => {
         const { manager } = fakeManager({});
         expect(await repository.findById(manager, REGULAR_ID)).toBeNull();
@@ -180,5 +206,33 @@ describe('CalendarRepository.findManyByIds', () => {
         expect(
             await new CalendarRepository().findManyByIds(manager, []),
         ).toEqual([]);
+    });
+});
+
+describe('CalendarRepository.save', () => {
+    it('開始日が空なら UnexpectedError', async () => {
+        const { manager } = fakeManager({});
+        const calendar = RegularCalendar.reconstruct(
+            {
+                serviceId: SERVICE_ID,
+                calendarName: 'x',
+                rule: {
+                    sunday: true,
+                    monday: false,
+                    tuesday: false,
+                    wednesday: false,
+                    thursday: false,
+                    friday: false,
+                    saturday: false,
+                    startDate: null,
+                    endDate: null,
+                },
+                rows: [],
+            },
+            new UniqueEntityId(REGULAR_ID),
+        );
+        await expect(
+            new CalendarRepository().save(manager, calendar),
+        ).rejects.toBeInstanceOf(UnexpectedError);
     });
 });

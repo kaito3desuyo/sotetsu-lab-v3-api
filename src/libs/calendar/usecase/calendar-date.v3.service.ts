@@ -27,6 +27,7 @@ import { CALENDAR_DATE_SELECTION_TREE } from './calendar-selection.js';
 import { CalendarDateDetailsDto } from './dtos/calendar-date-details.dto.js';
 import { persistTimetableChanges } from './persist-timetable-changes.js';
 import { TimetableSnapshotLoader } from './timetable-snapshot.loader.js';
+import { lockTimetableWrites } from './timetable-write-lock.js';
 
 @Injectable()
 export class CalendarDateV3Service {
@@ -79,6 +80,7 @@ export class CalendarDateV3Service {
         const { calendarId, date, exceptionType, memo } = params;
         const { result, changes } = await this.dataSource.transaction(
             async (manager) => {
+                await lockTimetableWrites(manager);
                 await this.#assertRegular(manager, calendarId);
                 const snapshot = await this.snapshotLoader.load(
                     manager,
@@ -135,6 +137,7 @@ export class CalendarDateV3Service {
         const { id } = params;
         const { date, changes } = await this.dataSource.transaction(
             async (manager) => {
+                await lockTimetableWrites(manager);
                 const row = await this.calendarDateCommand.findRowById(
                     manager,
                     id,

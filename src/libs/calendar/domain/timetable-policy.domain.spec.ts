@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
+import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import { UniqueEntityId } from '../../../core/classes/unique-entity-id.js';
 import {
     CancellableCalendar,
@@ -272,6 +273,72 @@ describe('TimetablePolicy.setReplacedTrips', () => {
             { tripId: 'C', calendarId: cancel.id.value },
         ]);
         expect(changes.saved).toEqual([]);
+        expect(changes.touchedCalendarIds).toEqual(
+            expect.arrayContaining([
+                weekday.id.value,
+                cancel.id.value,
+                sp.id.value,
+            ]),
+        );
+    });
+
+    it('列車を使い回すだけでも、付け替えた列車の元と先が touchedCalendarIds に入る', () => {
+        const { weekday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-22']);
+        const cancel = CancellableCalendar.createFor(weekday, [sp]);
+        const changes = TimetablePolicy.setReplacedTrips(
+            snap({
+                regulars: [weekday],
+                specials: [sp],
+                cancellables: [cancel],
+                tripCalendarIds: new Map([
+                    ['B', cancel.id.value],
+                    ['C', weekday.id.value],
+                ]),
+            }),
+            sp.id.value,
+            ['B', 'C'],
+        );
+        expect(changes.saved).toEqual([]);
+        expect(changes.deleted).toEqual([]);
+        expect(changes.touchedCalendarIds.sort()).toEqual(
+            [weekday.id.value, cancel.id.value, sp.id.value].sort(),
+        );
+    });
+
+    it('一部だけ外すと、列車はもう片方だけの運休日つきへ移り、関わるカレンダーが touched に入る', () => {
+        const { weekday } = setup();
+        const s1 = makeSpecial([weekday], ['2027-03-22'], 'append', '一');
+        const s2 = makeSpecial([weekday], ['2027-03-23'], 'append', '二');
+        const both = CancellableCalendar.createFor(weekday, [s1, s2]);
+        const changes = TimetablePolicy.setReplacedTrips(
+            snap({
+                regulars: [weekday],
+                specials: [s1, s2],
+                cancellables: [both],
+                tripCalendarIds: new Map([['B', both.id.value]]),
+            }),
+            s1.id.value,
+            [],
+        );
+        const created = changes.saved.filter(
+            (c): c is CancellableCalendar => c.kind === 'cancellable',
+        );
+        expect(created).toHaveLength(1);
+        expect(created[0].props.sourceSpecialIds).toEqual([s2.id.value]);
+        expect(changes.tripMoves).toEqual([
+            { tripId: 'B', calendarId: created[0].id.value },
+        ]);
+        expect(changes.deleted).toEqual([both]);
+        expect(changes.touchedCalendarIds).toEqual(
+            expect.arrayContaining([
+                weekday.id.value,
+                both.id.value,
+                created[0].id.value,
+                s1.id.value,
+                s2.id.value,
+            ]),
+        );
     });
 });
 
@@ -421,5 +488,45 @@ describe('TimetablePolicy.replaceRegularRows', () => {
                 [{ date: '2027-03-22', exceptionType: 2 }],
             ),
         ).toThrow(UseCaseError);
+    });
+});
+
+describe('TimetablePolicy 親が 2 つの臨時', () => {
+    // 2027-03-20（土）は休日の定期だけが有効、03-22（月）は平日の定期だけが有効
+    it('片方の親の行を替えて、どの親も有効でない日ができると拒む', () => {
+        const { weekday, holiday } = setup();
+        const sp = makeSpecial([weekday, holiday], ['2027-03-22']);
+        expect(() =>
+            TimetablePolicy.replaceRegularRows(
+                snap({ regulars: [weekday, holiday], specials: [sp] }),
+                weekday.id.value,
+                [{ date: '2027-03-22', exceptionType: 2 }],
+            ),
+        ).toThrow(UseCaseError);
+    });
+
+    it('もう片方の親が有効な日なら通る', () => {
+        const { weekday, holiday } = setup();
+        const sp = makeSpecial([weekday, holiday], ['2027-03-20']);
+        const changes = TimetablePolicy.replaceRegularRows(
+            snap({ regulars: [weekday, holiday], specials: [sp] }),
+            weekday.id.value,
+            [{ date: '2027-03-22', exceptionType: 2 }],
+        );
+        expect(changes.touchedCalendarIds).toEqual(
+            expect.arrayContaining([weekday.id.value]),
+        );
+    });
+
+    it('読んだ臨時の親がスナップショットに無ければ UnexpectedError', () => {
+        const { weekday, holiday } = setup();
+        const sp = makeSpecial([weekday, holiday], ['2027-03-22']);
+        expect(() =>
+            TimetablePolicy.replaceRegularRows(
+                snap({ regulars: [weekday], specials: [sp] }),
+                weekday.id.value,
+                [],
+            ),
+        ).toThrow(UnexpectedError);
     });
 });

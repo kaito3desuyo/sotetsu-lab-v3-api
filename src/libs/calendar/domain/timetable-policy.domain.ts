@@ -1,4 +1,5 @@
 import { UseCaseError } from '../../../core/classes/custom-error.js';
+import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import type { OperationMode } from './calendar-kind.js';
 import type { CalendarDateRow } from './calendar-rule.js';
 import {
@@ -128,7 +129,9 @@ function validate(work: Work, targetSpecialId: string | null): void {
                     parentIds: s.props.parentIds,
                 });
             }
-            continue;
+            throw new UnexpectedError(
+                '臨時の親の定期がスナップショットに入っていません',
+            );
         }
         for (const date of s.props.operatingDates) {
             if (!parents.some((p) => p?.isActiveOn(date))) {
@@ -275,14 +278,30 @@ function finalize(
     }
 
     const touched = new Set<string>();
-    for (const c of [...saved, ...deleted]) {
+    const everyCancellable = [...snapshot.cancellables, ...created];
+    const touchCalendar = (c: Calendar): void => {
         touched.add(c.id.value);
         if (c instanceof SpecialCalendar) {
             for (const p of c.props.parentIds) touched.add(p);
         } else if (c instanceof CancellableCalendar) {
             touched.add(c.props.parentId);
+            for (const sid of c.props.sourceSpecialIds) touched.add(sid);
+        }
+    };
+    for (const c of [...saved, ...deleted]) touchCalendar(c);
+    // 付け替えた列車の元と先（運休日つきなら、その親と元の臨時も）
+    for (const move of tripMoves) {
+        for (const id of [
+            snapshot.tripCalendarIds.get(move.tripId),
+            move.calendarId,
+        ]) {
+            if (id === undefined) continue;
+            touched.add(id);
+            const c = everyCancellable.find((x) => x.id.value === id);
+            if (c) touchCalendar(c);
         }
     }
+    if (opts.targetSpecialId !== null) touched.add(opts.targetSpecialId);
     return {
         saved,
         deleted,
