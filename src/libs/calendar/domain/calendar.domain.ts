@@ -1,5 +1,6 @@
 import { AggregatedRoot } from '../../../core/classes/aggregated-root.js';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
+import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import { UniqueEntityId } from '../../../core/classes/unique-entity-id.js';
 import type { CalendarKind, OperationMode } from './calendar-kind.js';
 import {
@@ -47,6 +48,16 @@ export abstract class Calendar<
     }
 }
 
+/** 同じ日が重なっていれば、その日を返す */
+function findDuplicateDate(rows: readonly CalendarDateRow[]): string | null {
+    const seen = new Set<string>();
+    for (const row of rows) {
+        if (seen.has(row.date)) return row.date;
+        seen.add(row.date);
+    }
+    return null;
+}
+
 export class RegularCalendar extends Calendar<CalendarProps> {
     readonly kind = 'regular' as const;
 
@@ -55,26 +66,38 @@ export class RegularCalendar extends Calendar<CalendarProps> {
     }
 
     static create(props: CalendarProps): RegularCalendar {
+        const date = findDuplicateDate(props.rows);
+        if (date !== null) {
+            throw new UseCaseError(
+                '同じ日の calendar_dates の行が 2 つあります',
+                { date },
+            );
+        }
         return new RegularCalendar(props);
     }
 
+    /** DB から組み立てる。同じ日の行が重なっていたらデータの不整合 */
     static reconstruct(
         props: CalendarProps,
         id: UniqueEntityId,
     ): RegularCalendar {
+        const date = findDuplicateDate(props.rows);
+        if (date !== null) {
+            throw new UnexpectedError(
+                '定期のカレンダーに同じ日の calendar_dates の行が 2 つあります',
+                { calendarId: id.value, date },
+            );
+        }
         return new RegularCalendar(props, id);
     }
 
     replaceRows(rows: CalendarDateRow[]): void {
-        const seen = new Set<string>();
-        for (const row of rows) {
-            if (seen.has(row.date)) {
-                throw new UseCaseError(
-                    '同じ日の calendar_dates の行が 2 つあります',
-                    { calendarId: this.id.value, date: row.date },
-                );
-            }
-            seen.add(row.date);
+        const date = findDuplicateDate(rows);
+        if (date !== null) {
+            throw new UseCaseError(
+                '同じ日の calendar_dates の行が 2 つあります',
+                { calendarId: this.id.value, date },
+            );
         }
         this._props.rows = rows.map((r) => ({ ...r }));
     }
@@ -283,6 +306,12 @@ function deriveCancellable(
     parent: RegularCalendar,
     sources: readonly SpecialCalendar[],
 ) {
+    if (sources.length === 0) {
+        // 結ぶ臨時がなければ運休日つきは持たない（TimetablePolicy は消す）。呼ぶ側の誤り
+        throw new UnexpectedError('運休日つきの元の臨時が空です', {
+            parentId: parent.id.value,
+        });
+    }
     const ordered = [...sources].sort((a, b) =>
         a.id.value < b.id.value ? -1 : a.id.value > b.id.value ? 1 : 0,
     );

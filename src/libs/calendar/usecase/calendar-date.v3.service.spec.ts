@@ -204,6 +204,26 @@ describe('CalendarDateV3Service', () => {
             );
         });
 
+        it('create で空文字のメモも、そのまま書く（以前と同じ素通し）', async () => {
+            const calendar = regular();
+            snapshot.regulars = [calendar];
+            findById.mockResolvedValue(calendar);
+            findRowByKey.mockResolvedValue({ ...rowDto, memo: '' });
+
+            await service.create({
+                calendarId: REGULAR,
+                date: '2027-07-20',
+                exceptionType: 1,
+                memo: '',
+            });
+
+            expect(setMemo).toHaveBeenCalledWith(
+                manager,
+                { calendarId: REGULAR, date: '2027-07-20' },
+                '',
+            );
+        });
+
         it('create で過ぎた日なら sighting-date のタグも足す', async () => {
             const calendar = regular();
             snapshot.regulars = [calendar];

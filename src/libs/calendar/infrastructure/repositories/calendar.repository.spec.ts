@@ -45,7 +45,12 @@ interface FakeData {
 
 /** createQueryBuilder(Model, alias) のチェーンを、Model ごとの固定の行で返す偽の manager */
 function fakeManager(data: FakeData) {
-    const locks: string[] = [];
+    /** 流したクエリごとに、対象・ロック・where の条件と値を残す */
+    const queries: {
+        target: unknown;
+        lock: string | null;
+        wheres: { sql: string; params: Record<string, unknown> | undefined }[];
+    }[] = [];
     const rowsFor = (target: unknown): unknown[] => {
         if (target === CalendarModel) return data.calendars ?? [];
         if (target === CalendarDateModel) return data.dates ?? [];
@@ -58,6 +63,15 @@ function fakeManager(data: FakeData) {
     const manager = {
         createQueryBuilder: (target: unknown) => {
             const qb: Record<string, unknown> = {};
+            const record = {
+                target,
+                lock: null as string | null,
+                wheres: [] as {
+                    sql: string;
+                    params: Record<string, unknown> | undefined;
+                }[],
+            };
+            queries.push(record);
             const chain = new Proxy(qb, {
                 get: (_t, prop: string) => {
                     if (prop === 'getMany') return async () => rowsFor(target);
@@ -65,7 +79,15 @@ function fakeManager(data: FakeData) {
                         return async () => rowsFor(target)[0] ?? null;
                     if (prop === 'setLock')
                         return (mode: string) => {
-                            locks.push(mode);
+                            record.lock = mode;
+                            return chain;
+                        };
+                    if (prop === 'where' || prop === 'andWhere')
+                        return (
+                            sql: string,
+                            params?: Record<string, unknown>,
+                        ) => {
+                            record.wheres.push({ sql, params });
                             return chain;
                         };
                     return () => chain;
@@ -74,7 +96,10 @@ function fakeManager(data: FakeData) {
             return chain;
         },
     };
-    return { manager: manager as unknown as EntityManager, locks };
+    return {
+        manager: manager as unknown as EntityManager,
+        queries,
+    };
 }
 
 describe('CalendarRepository.findById', () => {
@@ -182,19 +207,58 @@ describe('CalendarRepository.findById', () => {
     });
 
     it('lock を渡すと calendars の読み込みに pessimistic_write が付く', async () => {
-        const { manager, locks } = fakeManager({
+        const { manager, queries } = fakeManager({
             calendars: [calendarRow(REGULAR_ID, '土休日ダイヤ')],
         });
         await repository.findById(manager, REGULAR_ID, { lock: true });
-        expect(locks).toEqual(['pessimistic_write']);
+        // ロックが付くのは calendars の問い合わせだけ（日付・親・設定・元の読み込みには付かない）
+        const locked = queries.filter((q) => q.lock !== null);
+        expect(locked).toHaveLength(1);
+        expect(locked[0].target).toBe(CalendarModel);
+        expect(locked[0].lock).toBe('pessimistic_write');
+        expect(locked[0].wheres[0]).toEqual({
+            sql: 'c.id IN (:...ids)',
+            params: { ids: [REGULAR_ID] },
+        });
+        expect(queries.length).toBeGreaterThan(1);
     });
 
     it('lock を渡さなければロックは付かない', async () => {
-        const { manager, locks } = fakeManager({
+        const { manager, queries } = fakeManager({
             calendars: [calendarRow(REGULAR_ID, '土休日ダイヤ')],
         });
         await repository.findById(manager, REGULAR_ID);
-        expect(locks).toEqual([]);
+        expect(queries.some((q) => q.lock !== null)).toBe(false);
+    });
+});
+
+describe('CalendarRepository.findSpecialsActiveOn', () => {
+    const repository = new CalendarRepository();
+
+    it('type1 の行を、渡した日だけで探す', async () => {
+        const { manager, queries } = fakeManager({});
+        await repository.findSpecialsActiveOn(manager, [
+            '2027-03-20',
+            '2027-03-21',
+        ]);
+        const q = queries[0];
+        expect(q.target).toBe(CalendarDateModel);
+        expect(q.wheres).toEqual([
+            {
+                sql: 'cd.date IN (:...dates)',
+                params: { dates: ['2027-03-20', '2027-03-21'] },
+            },
+            {
+                sql: 'cd.exceptionType = :type',
+                params: { type: 1 },
+            },
+        ]);
+    });
+
+    it('日が空なら何も読まない', async () => {
+        const { manager, queries } = fakeManager({});
+        expect(await repository.findSpecialsActiveOn(manager, [])).toEqual([]);
+        expect(queries).toHaveLength(0);
     });
 });
 

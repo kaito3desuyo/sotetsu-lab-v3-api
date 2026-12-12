@@ -110,7 +110,7 @@ export class CalendarDateV3Service {
                     },
                     changes,
                 );
-                if (memo) {
+                if (memo !== undefined && memo !== null) {
                     await this.calendarDateCommand.setMemo(
                         manager,
                         { calendarId, date },
@@ -124,6 +124,7 @@ export class CalendarDateV3Service {
                 if (!row) {
                     throw new UnexpectedError(
                         '書いた運行日例外が読み直せません',
+                        { calendarId, date },
                     );
                 }
                 return { result: row, changes };

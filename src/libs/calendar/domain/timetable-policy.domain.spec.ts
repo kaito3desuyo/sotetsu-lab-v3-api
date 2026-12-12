@@ -85,7 +85,7 @@ describe('TimetablePolicy.createSpecial', () => {
                 operationMode: 'append',
                 operatingDates: ['2027-03-20'],
             }),
-        ).toThrow(UseCaseError);
+        ).toThrow('どの親の定期も有効でない日');
     });
 
     it('臨時が saved に入り、親が touchedCalendarIds に入る', () => {
@@ -119,7 +119,7 @@ describe('TimetablePolicy.createSpecial', () => {
                     operatingDates: ['2027-03-22', '2027-03-23'],
                 },
             ),
-        ).toThrow(UseCaseError);
+        ).toThrow('置き換えの臨時を 2 つ');
     });
 
     it('append どうしで同じ日に同じ運用番号だと拒む', () => {
@@ -155,7 +155,7 @@ describe('TimetablePolicy.createSpecial', () => {
                 a.id.value,
                 { calendarName: '改' },
             ),
-        ).toThrow(UseCaseError);
+        ).toThrow('同じ運用番号');
     });
 });
 
@@ -237,7 +237,27 @@ describe('TimetablePolicy.setReplacedTrips', () => {
                 sp.id.value,
                 ['X'],
             ),
-        ).toThrow(UseCaseError);
+        ).toThrow('定期か運休日つきの列車だけ');
+    });
+
+    it('臨時の親ではない定期の列車は、その旨のメッセージで拒む', () => {
+        const { weekday, holiday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-22']);
+        const run = () =>
+            TimetablePolicy.setReplacedTrips(
+                snap({
+                    regulars: [weekday],
+                    specials: [sp],
+                    tripCalendarIds: new Map([['H', holiday.id.value]]),
+                }),
+                sp.id.value,
+                ['H'],
+            );
+        expect(run).toThrow(UseCaseError);
+        expect(run).toThrow(
+            '列車の定期ダイヤが、この臨時の親の定期ではありません',
+        );
+        expect(run).not.toThrow('定期か運休日つきの列車だけ');
     });
 
     it('知らない列車は拒む', () => {
@@ -249,7 +269,7 @@ describe('TimetablePolicy.setReplacedTrips', () => {
                 sp.id.value,
                 ['nope'],
             ),
-        ).toThrow(UseCaseError);
+        ).toThrow('列車が見つかりません');
     });
 
     it('既にある同じ集まりの運休日つきを使い回す', () => {
@@ -370,6 +390,25 @@ describe('TimetablePolicy.updateSpecial', () => {
         expect(changes.tripMoves).toEqual([]);
     });
 
+    it('列車が残る親を外すと、先に置き換える列車から外すよう伝えて拒む', () => {
+        const { weekday, holiday } = setup();
+        const sp = makeSpecial([weekday, holiday], ['2027-03-22']);
+        const cw = CancellableCalendar.createFor(weekday, [sp]);
+        const run = () =>
+            TimetablePolicy.updateSpecial(
+                snap({
+                    regulars: [weekday, holiday],
+                    specials: [sp],
+                    cancellables: [cw],
+                    tripCalendarIds: new Map([['A', cw.id.value]]),
+                }),
+                sp.id.value,
+                { parentCalendarIds: [holiday.id.value], operatingDates: [] },
+            );
+        expect(run).toThrow(UseCaseError);
+        expect(run).toThrow('先に置き換える列車から外してください');
+    });
+
     it('運転日を親が有効でない日にすると拒む', () => {
         const { weekday } = setup();
         const sp = makeSpecial([weekday], ['2027-03-22']);
@@ -379,7 +418,7 @@ describe('TimetablePolicy.updateSpecial', () => {
                 sp.id.value,
                 { operatingDates: ['2027-03-20'] },
             ),
-        ).toThrow(UseCaseError);
+        ).toThrow('どの親の定期も有効でない日');
     });
 });
 
@@ -443,14 +482,14 @@ describe('TimetablePolicy.deleteSpecial', () => {
                 sp.id.value,
                 { tripCount: 1, operationCount: 0 },
             ),
-        ).toThrow(UseCaseError);
+        ).toThrow('列車か運用が残っている');
         expect(() =>
             TimetablePolicy.deleteSpecial(
                 snap({ regulars: [weekday], specials: [sp] }),
                 sp.id.value,
                 { tripCount: 0, operationCount: 2 },
             ),
-        ).toThrow(UseCaseError);
+        ).toThrow('列車か運用が残っている');
     });
 });
 
@@ -487,7 +526,7 @@ describe('TimetablePolicy.replaceRegularRows', () => {
                 weekday.id.value,
                 [{ date: '2027-03-22', exceptionType: 2 }],
             ),
-        ).toThrow(UseCaseError);
+        ).toThrow('どの親の定期も有効でない日');
     });
 });
 
@@ -502,7 +541,7 @@ describe('TimetablePolicy 親が 2 つの臨時', () => {
                 weekday.id.value,
                 [{ date: '2027-03-22', exceptionType: 2 }],
             ),
-        ).toThrow(UseCaseError);
+        ).toThrow('どの親の定期も有効でない日');
     });
 
     it('もう片方の親が有効な日なら通る', () => {
@@ -518,15 +557,29 @@ describe('TimetablePolicy 親が 2 つの臨時', () => {
         );
     });
 
-    it('読んだ臨時の親がスナップショットに無ければ UnexpectedError', () => {
+    it('読んだ臨時の親がスナップショットに無ければ UnexpectedError（臨時と欠けた親の id が context に入る）', () => {
         const { weekday, holiday } = setup();
         const sp = makeSpecial([weekday, holiday], ['2027-03-22']);
+        try {
+            TimetablePolicy.replaceRegularRows(
+                snap({ regulars: [weekday], specials: [sp] }),
+                weekday.id.value,
+                [],
+            );
+            expect.unreachable();
+        } catch (e) {
+            expect(e).toBeInstanceOf(UnexpectedError);
+            expect((e as UnexpectedError).context).toEqual({
+                specialId: sp.id.value,
+                missingParentIds: [holiday.id.value],
+            });
+        }
         expect(() =>
             TimetablePolicy.replaceRegularRows(
                 snap({ regulars: [weekday], specials: [sp] }),
                 weekday.id.value,
                 [],
             ),
-        ).toThrow(UnexpectedError);
+        ).toThrow('臨時の親の定期がスナップショットに入っていません');
     });
 });

@@ -49,8 +49,39 @@ interface Work {
     tripAssign: Map<string, TripAssign>;
 }
 
-const fingerprint = (c: Calendar): string =>
-    JSON.stringify({ kind: c.kind, props: c.props });
+/** 保存する中身が変わったかを比べる文字列。キーの並びに左右されないよう、項目を決めた順で組む */
+function fingerprint(c: Calendar): string {
+    const { serviceId, calendarName, rule, rows } = c.props;
+    const parts: unknown[] = [
+        c.kind,
+        serviceId,
+        calendarName,
+        [
+            rule.sunday,
+            rule.monday,
+            rule.tuesday,
+            rule.wednesday,
+            rule.thursday,
+            rule.friday,
+            rule.saturday,
+            rule.startDate,
+            rule.endDate,
+        ],
+        [...rows]
+            .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+            .map((r) => [r.date, r.exceptionType]),
+    ];
+    if (c instanceof SpecialCalendar) {
+        parts.push(
+            [...c.props.parentIds].sort(),
+            c.props.operationMode,
+            [...c.props.operatingDates].sort(),
+        );
+    } else if (c instanceof CancellableCalendar) {
+        parts.push(c.props.parentId, [...c.props.sourceSpecialIds].sort());
+    }
+    return JSON.stringify(parts);
+}
 
 function begin(snapshot: TimetableSnapshot): Work {
     const before = new Map<string, string>();
@@ -131,6 +162,12 @@ function validate(work: Work, targetSpecialId: string | null): void {
             }
             throw new UnexpectedError(
                 '臨時の親の定期がスナップショットに入っていません',
+                {
+                    specialId: s.id.value,
+                    missingParentIds: s.props.parentIds.filter(
+                        (_, i) => parents[i] === undefined,
+                    ),
+                },
             );
         }
         for (const date of s.props.operatingDates) {
@@ -212,7 +249,7 @@ function finalize(
             const s = findSpecial(work, id);
             if (!s.props.parentIds.includes(parentId)) {
                 throw new UseCaseError(
-                    '運休日つきの親が、結んだ臨時の親に入っていません',
+                    '臨時の親から外せません。先に置き換える列車から外してください',
                     { specialId: id, parentId },
                 );
             }
@@ -398,12 +435,18 @@ export class TimetablePolicy {
             }
             const a = work.tripAssign.get(tripId);
             if (!a) {
+                const calendarId = snapshot.tripCalendarIds.get(tripId);
+                if (calendarId !== undefined && work.specials.has(calendarId)) {
+                    throw new UseCaseError(
+                        '定期か運休日つきの列車だけを置き換えの対象にできます',
+                        { tripId, calendarId },
+                    );
+                }
+                // スナップショットは臨時の親の定期とその子だけを読む。ここに来るのは、
+                // それ以外の定期（臨時の親ではない）か、読んでいない臨時の列車
                 throw new UseCaseError(
-                    '定期か運休日つきの列車だけを置き換えの対象にできます',
-                    {
-                        tripId,
-                        calendarId: snapshot.tripCalendarIds.get(tripId),
-                    },
+                    '列車の定期ダイヤが、この臨時の親の定期ではありません',
+                    { tripId, specialId, calendarId },
                 );
             }
             if (!special.props.parentIds.includes(a.parentId)) {

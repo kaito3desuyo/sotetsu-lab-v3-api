@@ -195,12 +195,13 @@ describe('SpecialTimetableV3Service', () => {
             'moveTrips',
             'commit',
         ]);
-        const [moves] = deps.trips.moveTrips.mock.calls[0] as unknown as [
+        const [, moves] = deps.trips.moveTrips.mock.calls[0] as unknown as [
             unknown,
             { tripId: string; calendarId: string }[],
         ];
-        expect(moves).toBeDefined();
-        const saved = deps.repository.save.mock.calls[0][1];
+        const saved = deps.repository.save.mock
+            .calls[0][1] as CancellableCalendar;
+        expect(moves).toEqual([{ tripId: 't1', calendarId: saved.id.value }]);
         expect(saved).toBeInstanceOf(CancellableCalendar);
     });
 

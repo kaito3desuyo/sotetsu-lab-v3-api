@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
+import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import { UniqueEntityId } from '../../../core/classes/unique-entity-id.js';
 import {
     CancellableCalendar,
@@ -54,7 +55,27 @@ describe('RegularCalendar', () => {
                 { date: '2027-03-03', exceptionType: 1 },
                 { date: '2027-03-03', exceptionType: 2 },
             ]),
-        ).toThrow(UseCaseError);
+        ).toThrow('同じ日の calendar_dates の行が 2 つあります');
+    });
+
+    it('create は同じ日の行が重なると UseCaseError、reconstruct は UnexpectedError', () => {
+        const dup = [
+            { date: '2027-03-03', exceptionType: 1 as const },
+            { date: '2027-03-03', exceptionType: 2 as const },
+        ];
+        const props = {
+            serviceId: 'svc-1',
+            calendarName: '平日',
+            rule: weekdayRule(null, null),
+            rows: dup,
+        };
+        expect(() => RegularCalendar.create(props)).toThrow(UseCaseError);
+        expect(() => RegularCalendar.create(props)).toThrow(
+            '同じ日の calendar_dates の行が 2 つあります',
+        );
+        expect(() =>
+            RegularCalendar.reconstruct(props, new UniqueEntityId()),
+        ).toThrow(UnexpectedError);
     });
 
     it('replaceRows で rows が入れ替わり、isActiveOn が見る', () => {
@@ -103,7 +124,7 @@ describe('SpecialCalendar.create', () => {
 
     it('親が空なら拒む', () => {
         expect(() => SpecialCalendar.create({ ...base, parents: [] })).toThrow(
-            UseCaseError,
+            '臨時カレンダーには親の定期が要ります',
         );
     });
 
@@ -111,7 +132,7 @@ describe('SpecialCalendar.create', () => {
         const other = regular('別', holidayRule, 'svc-2');
         expect(() =>
             SpecialCalendar.create({ ...base, parents: [parent, other] }),
-        ).toThrow(UseCaseError);
+        ).toThrow('親の定期の service_id がそろっていません');
     });
 
     it('operatingDates の重複を拒む', () => {
@@ -120,7 +141,7 @@ describe('SpecialCalendar.create', () => {
                 ...base,
                 operatingDates: ['2027-03-20', '2027-03-20'],
             }),
-        ).toThrow(UseCaseError);
+        ).toThrow('運転日が重なっています');
     });
 
     it('replace で親が 2 つ以上なら拒む', () => {
@@ -131,7 +152,7 @@ describe('SpecialCalendar.create', () => {
                 operationMode: 'replace',
                 parents: [parent, p2],
             }),
-        ).toThrow(UseCaseError);
+        ).toThrow('置き換えの臨時の親は 1 つだけです');
     });
 
     it('期間は親の最小の開始と最大の終わり。終わりが null なら null', () => {
@@ -146,7 +167,7 @@ describe('SpecialCalendar.create', () => {
         const p2 = regular('平日', weekdayRule('2027-03-01', '2027-03-31'));
         const s = SpecialCalendar.create({ ...base, parents: [parent, p2] });
         expect(() => s.update({ operationMode: 'replace' })).toThrow(
-            UseCaseError,
+            '置き換えの臨時の親は 1 つだけです',
         );
         expect(s.props.operationMode).toBe('append');
     });
@@ -159,10 +180,10 @@ describe('SpecialCalendar.create', () => {
         ]);
         expect(() =>
             s.update({ operatingDates: ['2027-03-27', '2027-03-27'] }),
-        ).toThrow(UseCaseError);
+        ).toThrow('運転日が重なっています');
         expect(() =>
             s.update({ operationMode: 'replace', parents: [parent, parent] }),
-        ).toThrow(UseCaseError);
+        ).toThrow('置き換えの臨時の親は 1 つだけです');
         s.update({ calendarName: '改名' });
         expect(s.props.calendarName).toBe('改名');
     });
@@ -195,6 +216,16 @@ describe('CancellableCalendar', () => {
             { date: '2027-03-22', exceptionType: 1 },
         ]);
         expect(c.sourceKey()).toBe(`${parent.id.value}|${s.id.value}`);
+    });
+
+    it('sources が空の createFor・rebuild は UnexpectedError（呼ぶ側の誤り）', () => {
+        const c = CancellableCalendar.createFor(parent, [
+            special('甲', ['2027-03-20']),
+        ]);
+        expect(() => CancellableCalendar.createFor(parent, [])).toThrow(
+            UnexpectedError,
+        );
+        expect(() => c.rebuild(parent, [])).toThrow(UnexpectedError);
     });
 
     it('rebuild で sources が増えると rows と名前が変わる', () => {
