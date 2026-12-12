@@ -22,6 +22,7 @@ function buildChainableQueryBuilder(): any {
         'select',
         'leftJoinAndSelect',
         'where',
+        'andWhere',
         'orderBy',
         'addOrderBy',
     ]) {
@@ -136,6 +137,46 @@ describe('OperationQuery - findOneForCurrentPosition', () => {
         });
 
         expect(result).toBe(operationWithoutTrips);
+    });
+});
+
+describe('OperationQuery - findManyByCalendarIdsAndOperationNumber', () => {
+    let query: OperationQuery;
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        currentQueryBuilder = buildChainableQueryBuilder();
+        mockCreateQueryBuilder.mockReturnValue(currentQueryBuilder);
+        query = await buildQuery();
+    });
+
+    it('複数のカレンダーから、運用番号が一致する運用を引く', async () => {
+        mockGetMany.mockResolvedValue([operationWithoutTrips]);
+
+        const result = await query.findManyByCalendarIdsAndOperationNumber({
+            calendarIds: ['cal-1', 'cal-sp'],
+            operationNumber: '100',
+        });
+
+        expect(currentQueryBuilder.where).toHaveBeenCalledWith(
+            'operation.calendar_id IN (:...calendarIds)',
+            { calendarIds: ['cal-1', 'cal-sp'] },
+        );
+        expect(currentQueryBuilder.andWhere).toHaveBeenCalledWith(
+            'operation.operation_number = :operationNumber',
+            { operationNumber: '100' },
+        );
+        expect(result).toHaveLength(1);
+    });
+
+    it('カレンダーが空なら問い合わせずに空配列を返す', async () => {
+        const result = await query.findManyByCalendarIdsAndOperationNumber({
+            calendarIds: [],
+            operationNumber: '100',
+        });
+
+        expect(result).toEqual([]);
+        expect(mockCreateQueryBuilder).not.toHaveBeenCalled();
     });
 });
 

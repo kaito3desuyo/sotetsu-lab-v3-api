@@ -4,7 +4,7 @@ import dayjs from 'dayjs';
 import { UniqueEntityId } from '../../../core/classes/unique-entity-id.js';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
-import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
+import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { FormationQuery } from '../../formation/infrastructure/queries/formation.query.js';
 import { ItinerarySegmentReader } from '../../operation/usecase/itinerary-segment.reader.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
@@ -60,7 +60,7 @@ export class OperationSightingV3Service {
         private readonly operationSightingLatestCacheCommand: OperationSightingLatestCacheCommand,
         private readonly operationSightingLatestCacheQuery: OperationSightingLatestCacheQuery,
         private readonly operationSightingQuery: OperationSightingQuery,
-        private readonly calendarQuery: CalendarQuery,
+        private readonly dailyTimetableReader: DailyTimetableReader,
         private readonly operationQuery: OperationQuery,
         private readonly itinerarySegmentReader: ItinerarySegmentReader,
         private readonly formationQuery: FormationQuery,
@@ -539,10 +539,8 @@ export class OperationSightingV3Service {
     ) {
         const { agencyId, operationNumber, sightingTime } = params;
 
-        const calendar = await this.calendarQuery.findOneBySpecificDate({
-            date,
-        });
-        if (!calendar) {
+        const daily = await this.dailyTimetableReader.resolve(date);
+        if (!daily || daily.operationCalendarIds.length === 0) {
             throw new UseCaseError('対象日の運行情報が見つかりません', {
                 date,
                 agencyId,
@@ -552,26 +550,37 @@ export class OperationSightingV3Service {
             });
         }
 
-        const operation =
-            await this.operationQuery.findOneByCalendarIdAndOperationNumber({
-                calendarId: calendar.id,
+        const operations =
+            await this.operationQuery.findManyByCalendarIdsAndOperationNumber({
+                calendarIds: daily.operationCalendarIds,
                 operationNumber,
             });
-        if (!operation) {
+        if (operations.length === 0) {
             throw new UseCaseError(
                 '指定された運用番号の運用情報が見つかりません',
                 {
-                    calendarId: calendar.id,
+                    calendarIds: daily.operationCalendarIds,
                     operationNumber,
                     date,
                     reason: 'operation_not_found',
                 },
             );
         }
+        if (operations.length > 1) {
+            throw new UnexpectedError(
+                '同じ日の同じ運用番号の運用が複数あります',
+                {
+                    date,
+                    operationNumber,
+                    operationIds: operations.map((o) => o.id),
+                },
+            );
+        }
+        const operation = operations[0];
 
         // 休車（100番）は列車を持たず始発時刻が存在しないため、時刻の検証対象外とする
         if (operationNumber === '100') {
-            return { calendar, operation };
+            return { operation };
         }
 
         const firstDepartureTime =
@@ -592,11 +601,10 @@ export class OperationSightingV3Service {
 
         // 乗り移りで始まる運用は、前の運用の列車が着くまで投稿できない。
         // 始発の 30 分前の判定も当てたまま、遅いほうの時刻から投稿できる（着いてから始発まで間が長い運用で、今より早く投稿できるようにはしない）
-        const segments = await this.itinerarySegmentReader.findManyByCalendarId(
-            {
-                calendarId: calendar.id,
-            },
-        );
+        const segments =
+            await this.itinerarySegmentReader.findManyByCalendarIds({
+                calendarIds: daily.operationCalendarIds,
+            });
         const transferStart = TransferStart.find(segments, operation.id);
         if (transferStart) {
             const arrivalTime = dayjs
@@ -648,7 +656,7 @@ export class OperationSightingV3Service {
             );
         }
 
-        return { calendar, operation };
+        return { operation };
     }
 }
 

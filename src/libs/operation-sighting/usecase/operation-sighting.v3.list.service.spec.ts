@@ -7,7 +7,7 @@ import timezone from 'dayjs/plugin/timezone.js';
 import utc from 'dayjs/plugin/utc.js';
 import { OperationSightingAuthorQuery } from '../infrastructure/queries/operation-sighting-author.query.js';
 import { OperationSightingQuery } from '../infrastructure/queries/operation-sighting.query.js';
-import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
+import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
 import { ItinerarySegmentReader } from '../../operation/usecase/itinerary-segment.reader.js';
 import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
@@ -39,17 +39,25 @@ const mockAuthorQuery = {
     findManyRecent: vi.fn() as AnyMock,
     findCorroborationFacts: vi.fn() as AnyMock,
 };
-const mockItinerarySegmentReader = { findManyByCalendarId: vi.fn() as AnyMock };
-const mockCalendarQuery = { findOneBySpecificDate: vi.fn() as AnyMock };
+const mockItinerarySegmentReader = {
+    findManyByCalendarIds: vi.fn() as AnyMock,
+};
+const mockDaily = { resolve: vi.fn() as AnyMock };
+const dailyOf = (id: string, startDate = '2026-01-01') => ({
+    date: '2026-06-01',
+    regulars: [{ id, startDate, kind: 'regular' }],
+    tripCalendarIds: [id],
+    operationCalendarIds: [id],
+});
 const mockOperationQuery = {
     findOneByCalendarIdAndOperationNumber: vi.fn() as AnyMock,
     findOneFirstDepartureTimeByOperationIdAndDate: vi.fn() as AnyMock,
-    findManyByCalendarId: vi.fn() as AnyMock,
+    findManyByCalendarIds: vi.fn() as AnyMock,
 };
 
 async function buildService(): Promise<OperationSightingV3ListService> {
     // 既定は区間なし・今日の目撃なし（今の判定の経路を使う）
-    mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue([]);
+    mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([]);
     mockOperationSightingQuery.findManyBySightingTimeRange.mockResolvedValue(
         [],
     );
@@ -64,7 +72,7 @@ async function buildService(): Promise<OperationSightingV3ListService> {
                 provide: OperationSightingAuthorQuery,
                 useValue: mockAuthorQuery,
             },
-            { provide: CalendarQuery, useValue: mockCalendarQuery },
+            { provide: DailyTimetableReader, useValue: mockDaily },
             { provide: OperationQuery, useValue: mockOperationQuery },
             {
                 provide: ItinerarySegmentReader,
@@ -121,13 +129,11 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
         mockOperationSightingQuery.findManyBySightingTimeRange.mockResolvedValue(
             direct,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-        });
-        mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue(
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1'));
+        mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue(
             itineraries,
         );
-        mockOperationQuery.findManyByCalendarId.mockResolvedValue([
+        mockOperationQuery.findManyByCalendarIds.mockResolvedValue([
             { operationId: 'op-11K', operationNumber: '11K' },
             { operationId: 'op-12K', operationNumber: '12K' },
         ]);
@@ -143,12 +149,12 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
         const b = sighting('b', '13K', '10702', '07:00');
 
         beforeEach(() => {
-            mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue([
+            mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([
                 ...itineraries,
                 seg('k13', '13K', 6 * 3600, 8 * 3600 + 22 * 60, 'k14'),
                 seg('k14', '14K', 8 * 3600 + 30 * 60, 20 * 3600, null),
             ]);
-            mockOperationQuery.findManyByCalendarId.mockResolvedValue([
+            mockOperationQuery.findManyByCalendarIds.mockResolvedValue([
                 { operationId: 'op-11K', operationNumber: '11K' },
                 { operationId: 'op-12K', operationNumber: '12K' },
                 { operationId: 'op-13K', operationNumber: '13K' },
@@ -235,12 +241,12 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
         const b = sighting('b', '13K', '10702', '07:00');
 
         beforeEach(() => {
-            mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue([
+            mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([
                 ...itineraries,
                 seg('k13', '13K', 6 * 3600, 8 * 3600 + 22 * 60, 'k14'),
                 seg('k14', '14K', 8 * 3600 + 30 * 60, 20 * 3600, null),
             ]);
-            mockOperationQuery.findManyByCalendarId.mockResolvedValue([
+            mockOperationQuery.findManyByCalendarIds.mockResolvedValue([
                 { operationId: 'op-11K', operationNumber: '11K' },
                 { operationId: 'op-12K', operationNumber: '12K' },
                 { operationId: 'op-13K', operationNumber: '13K' },
@@ -415,7 +421,7 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
             mockOperationSightingQuery.findManyBySightingTimeRange,
         ).not.toHaveBeenCalled();
         expect(
-            mockItinerarySegmentReader.findManyByCalendarId,
+            mockItinerarySegmentReader.findManyByCalendarIds,
         ).not.toHaveBeenCalled();
     });
 
@@ -471,11 +477,11 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
 
     it('行程をまたぐときは、その行程で最初に目撃された時刻の順に並ぶ（枠の始まりで逆転させない）', async () => {
         // 行程 I の 05K（05:00〜）で 06:00、行程 J の 12K（04:50〜）で 14:00。休車 100 は 10:00
-        mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue([
+        mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([
             seg('i05', '05K', 5 * 3600, 10 * 3600, null),
             seg('j12', '12K', 4 * 3600 + 50 * 60, 20 * 3600, null),
         ]);
-        mockOperationQuery.findManyByCalendarId.mockResolvedValue([
+        mockOperationQuery.findManyByCalendarIds.mockResolvedValue([
             { operationId: 'op-05K', operationNumber: '05K' },
             { operationId: 'op-12K', operationNumber: '12K' },
             { operationId: 'op-100', operationNumber: '100' },
@@ -561,14 +567,12 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
         mockOperationSightingQuery.findManyBySightingTimeRange.mockResolvedValue(
             [after, before],
         );
-        mockCalendarQuery.findOneBySpecificDate.mockImplementation(
-            async ({ date }: { date: string }) => ({
-                id: date < '2026-10-13' ? 'cal-old' : 'cal-new',
-            }),
+        mockDaily.resolve.mockImplementation(async (date: string) =>
+            dailyOf(date < '2026-10-13' ? 'cal-old' : 'cal-new'),
         );
-        mockItinerarySegmentReader.findManyByCalendarId.mockImplementation(
-            async ({ calendarId }: { calendarId: string }) =>
-                calendarId === 'cal-old'
+        mockItinerarySegmentReader.findManyByCalendarIds.mockImplementation(
+            async ({ calendarIds }: { calendarIds: string[] }) =>
+                calendarIds[0] === 'cal-old'
                     ? itineraries
                     : [
                           seg(
@@ -587,9 +591,9 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
                           ),
                       ],
         );
-        mockOperationQuery.findManyByCalendarId.mockImplementation(
-            async ({ calendarId }: { calendarId: string }) =>
-                calendarId === 'cal-old'
+        mockOperationQuery.findManyByCalendarIds.mockImplementation(
+            async ({ calendarIds }: { calendarIds: string[] }) =>
+                calendarIds[0] === 'cal-old'
                     ? [
                           { operationId: 'op-11K', operationNumber: '11K' },
                           { operationId: 'op-12K', operationNumber: '12K' },
@@ -606,8 +610,32 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
         });
         expect(result.map((o) => o.id)).toEqual(['a', 'a#12K', 'b', 'b#13K']);
         expect(
-            mockItinerarySegmentReader.findManyByCalendarId,
+            mockItinerarySegmentReader.findManyByCalendarIds,
         ).toHaveBeenCalledTimes(2);
+    });
+
+    it('鉄道日ごとに resolve を 1 回呼び、運用を取るカレンダー全部で運用と行程を引く', async () => {
+        mockDaily.resolve.mockResolvedValue({
+            date: '2026-10-12',
+            regulars: [
+                { id: 'cal-1', startDate: '2026-01-01', kind: 'regular' },
+            ],
+            tripCalendarIds: ['cal-1', 'cal-sp'],
+            operationCalendarIds: ['cal-1', 'cal-sp'],
+        });
+        await service.findManyBySpecificPeriod({
+            start: '2026-10-12',
+            end: '2026-10-12',
+            includeCarriedOver: true,
+        });
+        expect(mockDaily.resolve).toHaveBeenCalledTimes(1);
+        expect(mockDaily.resolve).toHaveBeenCalledWith('2026-10-12');
+        expect(mockOperationQuery.findManyByCalendarIds).toHaveBeenCalledWith({
+            calendarIds: ['cal-1', 'cal-sp'],
+        });
+        expect(
+            mockItinerarySegmentReader.findManyByCalendarIds,
+        ).toHaveBeenCalledWith({ calendarIds: ['cal-1', 'cal-sp'] });
     });
 
     it('同じカレンダーの行程表と運用は 1 回だけ引く', async () => {
@@ -617,9 +645,9 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
             includeCarriedOver: true,
         });
         expect(
-            mockItinerarySegmentReader.findManyByCalendarId,
+            mockItinerarySegmentReader.findManyByCalendarIds,
         ).toHaveBeenCalledTimes(1);
-        expect(mockOperationQuery.findManyByCalendarId).toHaveBeenCalledTimes(
+        expect(mockOperationQuery.findManyByCalendarIds).toHaveBeenCalledTimes(
             1,
         );
     });

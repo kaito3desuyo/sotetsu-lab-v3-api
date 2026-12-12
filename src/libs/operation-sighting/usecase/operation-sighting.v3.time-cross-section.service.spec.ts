@@ -7,7 +7,7 @@ import timezone from 'dayjs/plugin/timezone.js';
 import utc from 'dayjs/plugin/utc.js';
 import { OperationSightingLatestCacheQuery } from '../infrastructure/queries/operation-sighting-latest-cache.query.js';
 import { OperationSightingQuery } from '../infrastructure/queries/operation-sighting.query.js';
-import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
+import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { FormationQuery } from '../../formation/infrastructure/queries/formation.query.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
 import { ItinerarySegmentReader } from '../../operation/usecase/itinerary-segment.reader.js';
@@ -40,8 +40,16 @@ const mockOperationSightingQuery = {
     findManyBySightingTimeRange: vi.fn() as AnyMock,
     findManyBySpecificPeriod: vi.fn() as AnyMock,
 };
-const mockItinerarySegmentReader = { findManyByCalendarId: vi.fn() as AnyMock };
-const mockCalendarQuery = { findOneBySpecificDate: vi.fn() as AnyMock };
+const mockItinerarySegmentReader = {
+    findManyByCalendarIds: vi.fn() as AnyMock,
+};
+const mockDaily = { resolve: vi.fn() as AnyMock };
+const dailyOf = (id: string, startDate = '2026-01-01') => ({
+    date: '2026-06-01',
+    regulars: [{ id, startDate, kind: 'regular' }],
+    tripCalendarIds: [id],
+    operationCalendarIds: [id],
+});
 const mockFormationQuery = {
     findManyBySpecificPeriod: vi.fn() as AnyMock,
     findOneByAgencyIdAndFormationNumberAndDate: vi.fn() as AnyMock,
@@ -50,12 +58,12 @@ const mockFormationQuery = {
 const mockOperationQuery = {
     findOneByCalendarIdAndOperationNumber: vi.fn() as AnyMock,
     findOneFirstDepartureTimeByOperationIdAndDate: vi.fn() as AnyMock,
-    findManyByCalendarId: vi.fn() as AnyMock,
+    findManyByCalendarIds: vi.fn() as AnyMock,
 };
 
 async function buildService(): Promise<OperationSightingV3TimeCrossSectionService> {
     // 既定は区間なし・今日の目撃なし（今の判定の経路を使う）
-    mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue([]);
+    mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([]);
     mockOperationSightingQuery.findManyBySightingTimeRange.mockResolvedValue(
         [],
     );
@@ -70,7 +78,7 @@ async function buildService(): Promise<OperationSightingV3TimeCrossSectionServic
                 provide: OperationSightingQuery,
                 useValue: mockOperationSightingQuery,
             },
-            { provide: CalendarQuery, useValue: mockCalendarQuery },
+            { provide: DailyTimetableReader, useValue: mockDaily },
             { provide: FormationQuery, useValue: mockFormationQuery },
             { provide: OperationQuery, useValue: mockOperationQuery },
             {
@@ -94,10 +102,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime.mockResolvedValue(
             null,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
 
         const result = await service.findOneTimeCrossSectionByOperationNumber({
             operationNumber: '61',
@@ -123,10 +128,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
         mockOperationSightingLatestCacheQuery.findOneByFormationNumber.mockResolvedValue(
             {
                 id: 'cache-1',
@@ -161,10 +163,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
         mockOperationSightingLatestCacheQuery.findOneByFormationNumber.mockResolvedValue(
             {
                 id: 'cache-1',
@@ -194,7 +193,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue(null);
+        mockDaily.resolve.mockResolvedValue(null);
 
         const result = await service.findOneTimeCrossSectionByOperationNumber({
             operationNumber: '65',
@@ -222,10 +221,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
         mockOperationSightingLatestCacheQuery.findManyLatestGroupByFormationByOperationNumbersAndSightingTimeRange.mockResolvedValue(
             [
                 {
@@ -252,6 +248,82 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         expect(result.expectedSighting?.operation?.operationNumber).toBe('65');
     });
 
+    it('置き換えの臨時が有効な日は、臨時の運用番号で expectedSighting が付く', async () => {
+        mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
+            {
+                id: 'sighting-1',
+                operation: { id: 'op-63', operationNumber: '63' },
+                formation: { id: 'f-1', formationNumber: '8001' },
+                sightingTime: '2026-05-28T15:00:00.000+09:00',
+            },
+        );
+        // 定期 cal-1 は臨時 cal-sp に置き換わり、運用は臨時だけから取る
+        mockDaily.resolve.mockResolvedValue({
+            date: '2026-05-30',
+            regulars: [
+                { id: 'cal-1', startDate: '2026-03-13', kind: 'regular' },
+            ],
+            tripCalendarIds: ['cal-1', 'cal-sp'],
+            operationCalendarIds: ['cal-sp'],
+        });
+        mockOperationSightingLatestCacheQuery.findManyLatestGroupByFormationByOperationNumbersAndSightingTimeRange.mockResolvedValue(
+            [
+                {
+                    id: 'cache-64',
+                    operationNumber: '64',
+                    formationNumber: '8001',
+                    operationSightingId: 'sighting-64',
+                    sightingTime: '2026-05-29T15:00:00.000+09:00',
+                },
+                {
+                    id: 'cache-65',
+                    operationNumber: '65',
+                    formationNumber: '8001',
+                    operationSightingId: 'sighting-65',
+                    sightingTime: '2026-05-30T10:00:00.000+09:00',
+                },
+            ],
+        );
+        mockOperationQuery.findManyByCalendarIds.mockResolvedValue([
+            { id: 'op-sp-65', operationNumber: '65' },
+        ]);
+
+        const result = await service.findOneTimeCrossSectionByFormationNumber({
+            formationNumber: '8001',
+            searchTime: '2026-05-30T15:00:00+09:00',
+        });
+
+        expect(mockOperationQuery.findManyByCalendarIds).toHaveBeenCalledWith({
+            calendarIds: ['cal-sp'],
+        });
+        expect(result.expectedSighting?.operation?.id).toBe('op-sp-65');
+    });
+
+    it('定期が空の日は calendar が null のときと同じに扱う', async () => {
+        mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime.mockResolvedValue(
+            {
+                id: 's',
+                operation: { operationNumber: '65' },
+                formation: { formationNumber: '7001' },
+                sightingTime: '2026-05-29T15:00:00.000+09:00',
+            },
+        );
+        mockDaily.resolve.mockResolvedValue({
+            date: '2026-05-30',
+            regulars: [],
+            tripCalendarIds: ['cal-sp'],
+            operationCalendarIds: ['cal-sp'],
+        });
+        const result = await service.findOneTimeCrossSectionByOperationNumber({
+            operationNumber: '65',
+            searchTime: '2026-05-30T15:00:00+09:00',
+        });
+        expect(result.expectedSighting).toBeNull();
+        expect(
+            mockOperationSightingLatestCacheQuery.findManyLatestGroupByFormationByOperationNumbersAndSightingTimeRange,
+        ).not.toHaveBeenCalled();
+    });
+
     it('キャッシュに候補がない場合は expectedSighting: null を返す', async () => {
         const latestSighting = {
             id: 'sighting-1',
@@ -262,10 +334,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
         mockOperationSightingLatestCacheQuery.findManyLatestGroupByFormationByOperationNumbersAndSightingTimeRange.mockResolvedValue(
             [],
         );
@@ -290,10 +359,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
         mockOperationSightingLatestCacheQuery.findManyLatestGroupByFormationByOperationNumbersAndSightingTimeRange.mockResolvedValue(
             [
                 {
@@ -329,10 +395,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
             null,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
 
         const result = await service.findOneTimeCrossSectionByFormationNumber({
             formationNumber: '8001',
@@ -355,10 +418,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
         mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
@@ -384,10 +444,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
         mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime.mockResolvedValue(
             {
                 id: 'sighting-2',
@@ -417,10 +474,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
 
         const result = await service.findOneTimeCrossSectionByFormationNumber({
             formationNumber: '8001',
@@ -445,10 +499,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
         // パス [64, 65] すべて編成 8001 のまま（変位なし）
         mockOperationSightingLatestCacheQuery.findManyLatestGroupByFormationByOperationNumbersAndSightingTimeRange.mockResolvedValue(
             [
@@ -468,7 +519,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
                 },
             ],
         );
-        mockOperationQuery.findManyByCalendarId.mockResolvedValue([
+        mockOperationQuery.findManyByCalendarIds.mockResolvedValue([
             { id: 'op-64', operationNumber: '64' },
             { id: 'op-65', operationNumber: '65' },
         ]);
@@ -494,10 +545,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
         // 64 に別編成が入っていた
         mockOperationSightingLatestCacheQuery.findManyLatestGroupByFormationByOperationNumbersAndSightingTimeRange.mockResolvedValue(
             [
@@ -517,7 +565,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         });
 
         expect(result.expectedSighting).toBeNull();
-        expect(mockOperationQuery.findManyByCalendarId).not.toHaveBeenCalled();
+        expect(mockOperationQuery.findManyByCalendarIds).not.toHaveBeenCalled();
     });
 
     it('calendar が null の場合は expectedSighting: null を返す', async () => {
@@ -530,7 +578,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue(null);
+        mockDaily.resolve.mockResolvedValue(null);
 
         const result = await service.findOneTimeCrossSectionByFormationNumber({
             formationNumber: '8001',
@@ -555,10 +603,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
 
         const result = await service.findOneTimeCrossSectionByFormationNumber({
             formationNumber: '8001',
@@ -583,10 +628,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
 
         const result = await service.findOneTimeCrossSectionByFormationNumber({
             formationNumber: '8001',
@@ -613,10 +655,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
         mockOperationSightingLatestCacheQuery.findManyLatestGroupByFormationByOperationNumbersAndSightingTimeRange.mockResolvedValue(
             [],
         );
@@ -643,10 +682,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
         mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
             latestSighting,
         );
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
         mockOperationSightingLatestCacheQuery.findManyLatestGroupByFormationByOperationNumbersAndSightingTimeRange.mockResolvedValue(
             [
                 {
@@ -658,7 +694,7 @@ describe('OperationSightingV3TimeCrossSectionService - findOneTimeCrossSectionBy
                 },
             ],
         );
-        mockOperationQuery.findManyByCalendarId.mockResolvedValue([]);
+        mockOperationQuery.findManyByCalendarIds.mockResolvedValue([]);
 
         const result = await service.findOneTimeCrossSectionByFormationNumber({
             formationNumber: '8001',
@@ -677,10 +713,7 @@ describe('OperationSightingV3TimeCrossSectionService - 時刻断面をまとめ�
     beforeEach(async () => {
         vi.clearAllMocks();
         service = await buildService();
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
     });
 
     it('運用番号: 最新目撃は 1 回でまとめて引き、1 件ずつの口は使わず、休車の 100 は省く', async () => {
@@ -741,9 +774,7 @@ describe('OperationSightingV3TimeCrossSectionService - 時刻断面をまとめ�
         expect(
             mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime,
         ).not.toHaveBeenCalled();
-        expect(mockCalendarQuery.findOneBySpecificDate).toHaveBeenCalledTimes(
-            1,
-        );
+        expect(mockDaily.resolve).toHaveBeenCalledTimes(1);
     });
 
     it('fields があれば各断面を削り、キー（運用番号）は今と同じ', async () => {
@@ -1010,11 +1041,8 @@ describe('OperationSightingV3TimeCrossSectionService - 目撃の引き継ぎ', (
     beforeEach(async () => {
         vi.clearAllMocks();
         service = await buildService();
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
-        mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue(
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
+        mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue(
             ebina,
         );
         mockOperationSightingQuery.findManyBySightingTimeRange.mockResolvedValue(
@@ -1023,7 +1051,7 @@ describe('OperationSightingV3TimeCrossSectionService - 目撃の引き継ぎ', (
         mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime.mockResolvedValue(
             null,
         );
-        mockOperationQuery.findManyByCalendarId.mockResolvedValue([
+        mockOperationQuery.findManyByCalendarIds.mockResolvedValue([
             { operationId: 'op-11K', operationNumber: '11K' },
             { operationId: 'op-12K', operationNumber: '12K' },
         ]);
@@ -1104,7 +1132,7 @@ describe('OperationSightingV3TimeCrossSectionService - 目撃の引き継ぎ', (
             searchTime,
         });
         expect(
-            mockItinerarySegmentReader.findManyByCalendarId,
+            mockItinerarySegmentReader.findManyByCalendarIds,
         ).toHaveBeenCalledTimes(1);
         expect(
             mockOperationSightingQuery.findManyBySightingTimeRange,
@@ -1204,7 +1232,9 @@ describe('OperationSightingV3TimeCrossSectionService - 目撃の引き継ぎで�
         segs: ItinerarySegment[],
         sightings: ReturnType<typeof sighting>[],
     ) => {
-        mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue(segs);
+        mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue(
+            segs,
+        );
         mockOperationSightingQuery.findManyBySightingTimeRange.mockResolvedValue(
             sightings,
         );
@@ -1213,17 +1243,14 @@ describe('OperationSightingV3TimeCrossSectionService - 目撃の引き継ぎで�
     beforeEach(async () => {
         vi.clearAllMocks();
         service = await buildService();
-        mockCalendarQuery.findOneBySpecificDate.mockResolvedValue({
-            id: 'cal-1',
-            startDate: '2026-03-13',
-        });
+        mockDaily.resolve.mockResolvedValue(dailyOf('cal-1', '2026-03-13'));
         mockOperationSightingQuery.findOneLatestByOperationNumberAndBeforeSightingTime.mockResolvedValue(
             null,
         );
         mockOperationSightingQuery.findOneLatestByFormationNumberAndBeforeSightingTime.mockResolvedValue(
             null,
         );
-        mockOperationQuery.findManyByCalendarId.mockResolvedValue(
+        mockOperationQuery.findManyByCalendarIds.mockResolvedValue(
             ['11K', '12K', '02K', '18K', '21K'].map((n) => ({
                 operationId: `op-${n}`,
                 operationNumber: n,
@@ -1297,7 +1324,7 @@ describe('OperationSightingV3TimeCrossSectionService - 目撃の引き継ぎで�
             result['10701'].expectedSighting?.operation?.operationNumber,
         ).toBe('12K');
         expect(
-            mockItinerarySegmentReader.findManyByCalendarId,
+            mockItinerarySegmentReader.findManyByCalendarIds,
         ).toHaveBeenCalledTimes(1);
         expect(
             mockOperationSightingQuery.findManyBySightingTimeRange,
@@ -1325,7 +1352,7 @@ describe('OperationSightingV3TimeCrossSectionService - 目撃の引き継ぎで�
 
     it('運用一覧に対象の運番が無ければ expectedSighting は null（元の運番は添えたまま）', async () => {
         setup(ebinaSegs, [sighting('s1', '11K', '10701', '07:00')]);
-        mockOperationQuery.findManyByCalendarId.mockResolvedValue([
+        mockOperationQuery.findManyByCalendarIds.mockResolvedValue([
             { operationId: 'op-11K', operationNumber: '11K' },
         ]);
         const result = await service.findOneTimeCrossSectionByOperationNumber({
