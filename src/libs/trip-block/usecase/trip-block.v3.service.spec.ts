@@ -1,6 +1,7 @@
 import type { MockedFunction } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { CdnInvalidation } from '../../../core/modules/cdn-invalidation/cdn-invalidation.js';
 import { SharedCache } from '../../../core/modules/shared-cache/shared-cache.js';
 import { calendarCacheTags } from '../../../core/modules/cdn-invalidation/cache-tags.js';
@@ -50,6 +51,11 @@ const mockTripBlockQuery = {
     findManyByFilterWithSelection: vi.fn() as AnyMock,
     findOneByIdWithSelection: vi.fn() as AnyMock,
 };
+
+const callsOf = (namespace: string) =>
+    mockSharedCache.getOrLoad.mock.calls
+        .map((c) => c[0])
+        .filter((arg) => arg.namespace === namespace);
 
 describe('TripBlockV3Service - findManyByFilter', () => {
     let service: TripBlockV3Service;
@@ -142,8 +148,8 @@ describe('TripBlockV3Service - findManyByFilter', () => {
             fields: { trip: 'tripNumber' },
         });
 
-        expect(mockSharedCache.getOrLoad).toHaveBeenCalledTimes(1);
-        const arg = mockSharedCache.getOrLoad.mock.calls[0][0];
+        expect(callsOf('trip-blocks-v2')).toHaveLength(1);
+        const arg = callsOf('trip-blocks-v2')[0];
         expect(arg.namespace).toBe('trip-blocks-v2');
         expect(arg.key).toEqual([
             'Cal-1',
@@ -167,7 +173,7 @@ describe('TripBlockV3Service - findManyByFilter', () => {
             calendarIds: ['C', 'R'],
             tripDirection: 0,
         });
-        const arg = mockSharedCache.getOrLoad.mock.calls[0][0];
+        const arg = callsOf('trip-blocks-v2')[0];
         expect(arg.key).toEqual(['C,R', 0, '']);
         expect(arg.tags).toEqual(calendarCacheTags(['C', 'R']));
     });
@@ -190,9 +196,52 @@ describe('TripBlockV3Service - findManyByFilter', () => {
             calendarIds: ['C', 'R', 'S'],
             tripDirection: 0,
         });
-        const arg = mockSharedCache.getOrLoad.mock.calls[0][0];
+        const arg = callsOf('trip-blocks-v2')[0];
         expect(arg.key).toEqual(['C,R,S', 0, '']);
         expect(arg.tags).toEqual(calendarCacheTags(['C', 'R', 'S']));
+    });
+
+    it('子の一覧は namespace calendar-children・key [親, kinds]・タグ calendar:<親> で共有キャッシュを通す', async () => {
+        mockCalendarQuery.findChildCalendarIds.mockResolvedValue(['C']);
+        mockTripBlockQuery.findManyByFilter.mockResolvedValue([]);
+
+        await service.findManyByFilter({ calendarId: 'R', tripDirection: 0 });
+        await service.findManyByFilter({
+            calendarId: 'R',
+            tripDirection: 0,
+            includeSpecials: true,
+        });
+
+        const [plain, withSpecials] = callsOf('calendar-children');
+        expect(plain.key).toEqual(['R', 'cancellable']);
+        expect(plain.tags).toEqual(calendarCacheTags(['R']));
+        expect(withSpecials.key).toEqual(['R', 'cancellable,special']);
+    });
+
+    it('子の一覧が共有キャッシュに当たれば、子を DB から引かない', async () => {
+        mockSharedCache.getOrLoad.mockImplementation(
+            async (params: { namespace: string; load: () => Promise<unknown> }) =>
+                params.namespace === 'calendar-children'
+                    ? ['S']
+                    : params.load(),
+        );
+        mockTripBlockQuery.findManyByFilter.mockResolvedValue([]);
+
+        await service.findManyByFilter({ calendarId: 'R', tripDirection: 0 });
+
+        expect(mockCalendarQuery.findChildCalendarIds).not.toHaveBeenCalled();
+        expect(mockTripBlockQuery.findManyByFilter).toHaveBeenCalledWith({
+            calendarIds: ['R', 'S'],
+            tripDirection: 0,
+        });
+        expect(callsOf('trip-blocks-v2')[0].key).toEqual(['R,S', 0, '']);
+    });
+
+    it('calendarId も calendarIds も無ければ UseCaseError', async () => {
+        await expect(
+            service.findManyByFilter({ tripDirection: 0 }),
+        ).rejects.toThrow(UseCaseError);
+        expect(mockSharedCache.getOrLoad).not.toHaveBeenCalled();
     });
 
     it('calendarIds=[R, S]: 子を引かずにそのまま渡す（includeSpecials は無視）', async () => {
@@ -209,7 +258,7 @@ describe('TripBlockV3Service - findManyByFilter', () => {
             calendarIds: ['R', 'S'],
             tripDirection: 0,
         });
-        const arg = mockSharedCache.getOrLoad.mock.calls[0][0];
+        const arg = callsOf('trip-blocks-v2')[0];
         expect(arg.key).toEqual(['R,S', 0, '']);
         expect(arg.tags).toEqual(calendarCacheTags(['R', 'S']));
     });
@@ -223,7 +272,7 @@ describe('TripBlockV3Service - findManyByFilter', () => {
             bypassCache: true,
         });
 
-        expect(mockSharedCache.getOrLoad.mock.calls[0][0].bypass).toBe(true);
+        expect(callsOf('trip-blocks-v2')[0].bypass).toBe(true);
     });
 
     it('include・fields が無い一覧もキャッシュを通す', async () => {
@@ -231,8 +280,8 @@ describe('TripBlockV3Service - findManyByFilter', () => {
 
         await service.findManyByFilter({ calendarId: 'c1', tripDirection: 0 });
 
-        expect(mockSharedCache.getOrLoad).toHaveBeenCalledTimes(1);
-        expect(mockSharedCache.getOrLoad.mock.calls[0][0].key).toEqual([
+        expect(callsOf('trip-blocks-v2')).toHaveLength(1);
+        expect(callsOf('trip-blocks-v2')[0].key).toEqual([
             'c1',
             0,
             '',

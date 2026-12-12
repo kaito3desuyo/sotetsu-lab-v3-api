@@ -262,11 +262,19 @@ export class TripBlockV3Service {
                 { reason: 'calendar_not_specified' },
             );
         }
-        const children = await this.calendarQuery.findChildCalendarIds({
-            parentCalendarId: calendarId,
-            kinds: includeSpecials
-                ? ['cancellable', 'special']
-                : ['cancellable'],
+        // 子の一覧も共有キャッシュに載せる。API 2 の書き込みは親の calendar:<id> を捨てるので、子が増減すれば外れる
+        const kinds: ('special' | 'cancellable')[] = includeSpecials
+            ? ['cancellable', 'special']
+            : ['cancellable'];
+        const children = await this.sharedCache.getOrLoad<string[]>({
+            namespace: 'calendar-children',
+            key: [calendarId, kinds.join(',')],
+            tags: calendarCacheTags([calendarId]),
+            load: () =>
+                this.calendarQuery.findChildCalendarIds({
+                    parentCalendarId: calendarId,
+                    kinds,
+                }),
         });
         return [...new Set([calendarId, ...children])].sort();
     }
