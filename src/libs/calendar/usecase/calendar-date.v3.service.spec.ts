@@ -1,22 +1,59 @@
 import type { Mock } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
+import { UseCaseError } from '../../../core/classes/custom-error.js';
+import { UniqueEntityId } from '../../../core/classes/unique-entity-id.js';
 import { CdnInvalidation } from '../../../core/modules/cdn-invalidation/cdn-invalidation.js';
+import { SharedCache } from '../../../core/modules/shared-cache/shared-cache.js';
+import { SocketSignal } from '../../../core/modules/socket-signal/socket-signal.js';
+import { TripCalendarCommand } from '../../trip/infrastructure/commands/trip-calendar.command.js';
+import {
+    CancellableCalendar,
+    RegularCalendar,
+} from '../domain/calendar.domain.js';
+import {
+    TimetablePolicy,
+    type TimetableSnapshot,
+} from '../domain/timetable-policy.domain.js';
 import { CalendarDateCommand } from '../infrastructure/command/calendar-date.command.js';
 import { CalendarDateQuery } from '../infrastructure/queries/calendar-date.query.js';
+import { CalendarRepository } from '../infrastructure/repositories/calendar.repository.js';
 import { CalendarDateV3Service } from './calendar-date.v3.service.js';
+import { TimetableSnapshotLoader } from './timetable-snapshot.loader.js';
 
 describe('CalendarDateV3Service', () => {
     let service: CalendarDateV3Service;
     let findMany: Mock;
-    let create: Mock;
-    let deleteOneById: Mock;
+    let findRowById: Mock;
+    let findRowByKey: Mock;
+    let setMemo: Mock;
+    let findById: Mock;
+    let save: Mock;
+    let load: Mock;
+    let sharedInvalidate: Mock;
+    let socketSend: Mock;
     let mockInvalidate: Mock;
+    let snapshot: TimetableSnapshot;
+    const manager = { tag: 'manager' };
 
     beforeEach(async () => {
         findMany = vi.fn();
-        create = vi.fn();
-        deleteOneById = vi.fn();
+        findRowById = vi.fn();
+        findRowByKey = vi.fn();
+        setMemo = vi.fn();
+        findById = vi.fn();
+        save = vi.fn();
+        load = vi.fn(async () => snapshot);
+        sharedInvalidate = vi.fn().mockResolvedValue(undefined);
+        socketSend = vi.fn().mockResolvedValue(undefined);
+        snapshot = {
+            regulars: [],
+            specials: [],
+            cancellables: [],
+            operationNumbers: new Map(),
+            tripCalendarIds: new Map(),
+        };
         mockInvalidate = vi.fn().mockResolvedValue(undefined);
 
         const module: TestingModule = await Test.createTestingModule({
@@ -25,8 +62,30 @@ describe('CalendarDateV3Service', () => {
                 { provide: CalendarDateQuery, useValue: { findMany } },
                 {
                     provide: CalendarDateCommand,
-                    useValue: { create, deleteOneById },
+                    useValue: { findRowById, findRowByKey, setMemo },
                 },
+                {
+                    provide: DataSource,
+                    useValue: {
+                        transaction: vi.fn(
+                            async (cb: (m: unknown) => unknown) => cb(manager),
+                        ),
+                    },
+                },
+                {
+                    provide: CalendarRepository,
+                    useValue: { findById, save, delete: vi.fn() },
+                },
+                { provide: TimetableSnapshotLoader, useValue: { load } },
+                {
+                    provide: TripCalendarCommand,
+                    useValue: { moveTrips: vi.fn() },
+                },
+                {
+                    provide: SharedCache,
+                    useValue: { invalidate: sharedInvalidate },
+                },
+                { provide: SocketSignal, useValue: { send: socketSend } },
                 {
                     provide: CdnInvalidation,
                     useValue: { invalidate: mockInvalidate },
@@ -42,6 +101,7 @@ describe('CalendarDateV3Service', () => {
     });
 
     afterEach(() => {
+        vi.restoreAllMocks();
         vi.useRealTimers();
     });
 
@@ -54,121 +114,206 @@ describe('CalendarDateV3Service', () => {
         expect(result).toEqual([{ id: 'a' }]);
     });
 
-    it('create は CalendarDateCommand.create に委譲し、作った行のダイヤのタグで失効を呼ぶ', async () => {
-        create.mockResolvedValue({
-            id: 'new-id',
-            calendarId: 'Calendar-1',
-            date: '2027-07-20',
-        });
-
-        const result = await service.create({
-            calendarId: 'Calendar-1',
+    describe('create / deleteOneById（カレンダーの決まりを通す）', () => {
+        const REGULAR = '11111111-1111-4111-8111-111111111111';
+        const regular = () =>
+            RegularCalendar.reconstruct(
+                {
+                    serviceId: 's',
+                    calendarName: '土休日',
+                    rule: {
+                        sunday: true,
+                        monday: false,
+                        tuesday: false,
+                        wednesday: false,
+                        thursday: false,
+                        friday: false,
+                        saturday: true,
+                        startDate: '2026-01-01',
+                        endDate: null,
+                    },
+                    rows: [{ date: '2027-01-01', exceptionType: 1 }],
+                },
+                new UniqueEntityId(REGULAR),
+            );
+        const rowDto = {
+            id: 'row-1',
+            calendarId: REGULAR,
             date: '2027-07-20',
             exceptionType: 1,
-        });
+        };
 
-        expect(create).toHaveBeenCalledWith({
-            calendarId: 'Calendar-1',
-            date: '2027-07-20',
-            exceptionType: 1,
-        });
-        expect(result).toEqual({
-            id: 'new-id',
-            calendarId: 'Calendar-1',
-            date: '2027-07-20',
-        });
-        expect(mockInvalidate).toHaveBeenCalledTimes(1);
-        expect(mockInvalidate).toHaveBeenCalledWith({
-            tags: ['calendar:calendar-1'],
-        });
-    });
+        it('定期への create は replaceRegularRows を通し、親と子の運休日つきのタグで失効する', async () => {
+            const calendar = regular();
+            snapshot.regulars = [calendar];
+            findById.mockResolvedValue(calendar);
+            findRowByKey.mockResolvedValue(rowDto);
+            const spy = vi
+                .spyOn(TimetablePolicy, 'replaceRegularRows')
+                .mockReturnValue({
+                    saved: [calendar],
+                    deleted: [],
+                    tripMoves: [],
+                    touchedCalendarIds: [REGULAR, 'Cancellable-1'],
+                });
 
-    it('create で今日の運行日の行なら、calendar のタグだけで失効を呼ぶ', async () => {
-        create.mockResolvedValue({
-            id: 'new-id',
-            calendarId: 'calendar-1',
-            date: '2026-10-27',
-        });
-
-        await service.create({
-            calendarId: 'calendar-1',
-            date: '2026-10-27',
-            exceptionType: 1,
-        });
-
-        expect(mockInvalidate).toHaveBeenCalledWith({
-            tags: ['calendar:calendar-1'],
-        });
-    });
-
-    it('create で過ぎた日の行なら、calendar と sighting-date の 2 タグで 1 回だけ失効を呼ぶ', async () => {
-        create.mockResolvedValue({
-            id: 'new-id',
-            calendarId: 'Calendar-1',
-            date: '2026-10-26',
-        });
-
-        await service.create({
-            calendarId: 'Calendar-1',
-            date: '2026-10-26',
-            exceptionType: 1,
-        });
-
-        expect(mockInvalidate).toHaveBeenCalledTimes(1);
-        expect(mockInvalidate).toHaveBeenCalledWith({
-            tags: ['calendar:calendar-1', 'sighting-date:2026-10-26'],
-        });
-    });
-
-    it('create で command が投げたら、失効を呼ばない', async () => {
-        create.mockRejectedValue(new Error('duplicate'));
-
-        await expect(
-            service.create({
-                calendarId: 'calendar-1',
+            const result = await service.create({
+                calendarId: REGULAR,
                 date: '2027-07-20',
                 exceptionType: 1,
-            }),
-        ).rejects.toThrow('duplicate');
-        expect(mockInvalidate).not.toHaveBeenCalled();
-    });
+            });
 
-    it('deleteOneById は command が返した calendarId のタグで失効を呼ぶ（今日以降の行）', async () => {
-        deleteOneById.mockResolvedValue({
-            calendarId: 'Calendar-1',
-            date: '2027-07-20',
+            expect(spy).toHaveBeenCalledWith(snapshot, REGULAR, [
+                { date: '2027-01-01', exceptionType: 1 },
+                { date: '2027-07-20', exceptionType: 1 },
+            ]);
+            expect(load).toHaveBeenCalledWith(manager, [REGULAR], {
+                dates: ['2027-07-20'],
+            });
+            expect(save).toHaveBeenCalledWith(manager, calendar);
+            expect(result).toEqual(rowDto);
+            expect(mockInvalidate).toHaveBeenCalledTimes(1);
+            expect(mockInvalidate).toHaveBeenCalledWith({
+                tags: [`calendar:${REGULAR}`, 'calendar:cancellable-1'],
+            });
+            expect(sharedInvalidate).toHaveBeenCalledTimes(1);
+            expect(socketSend).toHaveBeenCalledWith({ type: 'timetable' });
+            expect(setMemo).not.toHaveBeenCalled();
         });
 
-        await service.deleteOneById({ id: 'target-id' });
+        it('create でメモがあれば書く', async () => {
+            const calendar = regular();
+            snapshot.regulars = [calendar];
+            findById.mockResolvedValue(calendar);
+            findRowByKey.mockResolvedValue({ ...rowDto, memo: 'めも' });
 
-        expect(deleteOneById).toHaveBeenCalledWith({ id: 'target-id' });
-        expect(mockInvalidate).toHaveBeenCalledTimes(1);
-        expect(mockInvalidate).toHaveBeenCalledWith({
-            tags: ['calendar:calendar-1'],
+            await service.create({
+                calendarId: REGULAR,
+                date: '2027-07-20',
+                exceptionType: 1,
+                memo: 'めも',
+            });
+
+            expect(setMemo).toHaveBeenCalledWith(
+                manager,
+                { calendarId: REGULAR, date: '2027-07-20' },
+                'めも',
+            );
         });
-    });
 
-    it('deleteOneById で過ぎた日の行なら、calendar と sighting-date の 2 タグで 1 回だけ失効を呼ぶ', async () => {
-        deleteOneById.mockResolvedValue({
-            calendarId: 'Calendar-1',
-            date: '2026-10-26',
+        it('create で過ぎた日なら sighting-date のタグも足す', async () => {
+            const calendar = regular();
+            snapshot.regulars = [calendar];
+            findById.mockResolvedValue(calendar);
+            findRowByKey.mockResolvedValue(rowDto);
+
+            await service.create({
+                calendarId: REGULAR,
+                date: '2026-10-26',
+                exceptionType: 1,
+            });
+
+            expect(mockInvalidate).toHaveBeenCalledWith({
+                tags: [`calendar:${REGULAR}`, 'sighting-date:2026-10-26'],
+            });
         });
 
-        await service.deleteOneById({ id: 'target-id' });
+        it('create で同じ日の行があれば 422', async () => {
+            const calendar = regular();
+            snapshot.regulars = [calendar];
+            findById.mockResolvedValue(calendar);
 
-        expect(mockInvalidate).toHaveBeenCalledTimes(1);
-        expect(mockInvalidate).toHaveBeenCalledWith({
-            tags: ['calendar:calendar-1', 'sighting-date:2026-10-26'],
+            await expect(
+                service.create({
+                    calendarId: REGULAR,
+                    date: '2027-01-01',
+                    exceptionType: 2,
+                }),
+            ).rejects.toBeInstanceOf(UseCaseError);
+            expect(save).not.toHaveBeenCalled();
+            expect(mockInvalidate).not.toHaveBeenCalled();
         });
-    });
 
-    it('deleteOneById で command が投げたら、失効を呼ばない', async () => {
-        deleteOneById.mockRejectedValue(new Error('not found'));
+        it('臨時・運休日つきへの create は 422 で、読み込みも失効もしない', async () => {
+            findById.mockResolvedValue(
+                CancellableCalendar.reconstruct(
+                    {
+                        serviceId: 's',
+                        calendarName: 'c',
+                        rule: regular().props.rule,
+                        rows: [],
+                        parentId: REGULAR,
+                        sourceSpecialIds: [],
+                    },
+                    new UniqueEntityId('22222222-2222-4222-8222-222222222222'),
+                ),
+            );
+            await expect(
+                service.create({
+                    calendarId: '22222222-2222-4222-8222-222222222222',
+                    date: '2027-07-20',
+                    exceptionType: 1,
+                }),
+            ).rejects.toBeInstanceOf(UseCaseError);
+            expect(load).not.toHaveBeenCalled();
+            expect(save).not.toHaveBeenCalled();
+            expect(mockInvalidate).not.toHaveBeenCalled();
+        });
 
-        await expect(
-            service.deleteOneById({ id: 'target-id' }),
-        ).rejects.toThrow('not found');
-        expect(mockInvalidate).not.toHaveBeenCalled();
+        it('定期の deleteOneById は行を除いた rows で replaceRegularRows を通す', async () => {
+            const calendar = regular();
+            snapshot.regulars = [calendar];
+            findRowById.mockResolvedValue({
+                id: 'row-1',
+                calendarId: REGULAR,
+                date: '2027-01-01',
+            });
+            findById.mockResolvedValue(calendar);
+            const spy = vi
+                .spyOn(TimetablePolicy, 'replaceRegularRows')
+                .mockReturnValue({
+                    saved: [calendar],
+                    deleted: [],
+                    tripMoves: [],
+                    touchedCalendarIds: [REGULAR],
+                });
+
+            await service.deleteOneById({ id: 'row-1' });
+
+            expect(spy).toHaveBeenCalledWith(snapshot, REGULAR, []);
+            expect(mockInvalidate).toHaveBeenCalledWith({
+                tags: [`calendar:${REGULAR}`],
+            });
+        });
+
+        it('deleteOneById で行が無ければ 422', async () => {
+            findRowById.mockResolvedValue(null);
+            await expect(
+                service.deleteOneById({ id: 'nope' }),
+            ).rejects.toBeInstanceOf(UseCaseError);
+            expect(mockInvalidate).not.toHaveBeenCalled();
+        });
+
+        it('決まりが投げたら失効しない', async () => {
+            const calendar = regular();
+            snapshot.regulars = [calendar];
+            findById.mockResolvedValue(calendar);
+            vi.spyOn(TimetablePolicy, 'replaceRegularRows').mockImplementation(
+                () => {
+                    throw new UseCaseError('だめ', {});
+                },
+            );
+            await expect(
+                service.create({
+                    calendarId: REGULAR,
+                    date: '2027-07-20',
+                    exceptionType: 1,
+                }),
+            ).rejects.toBeInstanceOf(UseCaseError);
+            expect(save).not.toHaveBeenCalled();
+            expect(mockInvalidate).not.toHaveBeenCalled();
+            expect(socketSend).not.toHaveBeenCalled();
+        });
     });
 
     it('findMany は fields[calendarDate] の項目と id だけを返す', async () => {

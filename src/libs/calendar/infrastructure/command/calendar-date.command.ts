@@ -1,7 +1,7 @@
 import dayjs from 'dayjs';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { QueryFailedError, Repository } from 'typeorm';
+import { EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { UseCaseError } from '../../../../core/classes/custom-error.js';
 import { CalendarDateDtoBuilder } from '../builders/calendar-date.dto.builder.js';
 import { CalendarDateModel } from '../models/calendar-date.model.js';
@@ -44,6 +44,48 @@ export class CalendarDateCommand {
 
             throw error;
         }
+    }
+
+    /** 呼び出し側のトランザクションの中で、id で 1 行読む */
+    async findRowById(
+        manager: EntityManager,
+        id: string,
+    ): Promise<CalendarDateDetailsDto | null> {
+        const model = await manager
+            .createQueryBuilder(CalendarDateModel, 'cd')
+            .where('cd.id = :id', { id })
+            .getOne();
+        return model ? CalendarDateDtoBuilder.buildFromModel(model) : null;
+    }
+
+    /** 呼び出し側のトランザクションの中で、カレンダーと日付で 1 行読む */
+    async findRowByKey(
+        manager: EntityManager,
+        key: { calendarId: string; date: string },
+    ): Promise<CalendarDateDetailsDto | null> {
+        const model = await manager
+            .createQueryBuilder(CalendarDateModel, 'cd')
+            .where('cd.calendarId = :calendarId', {
+                calendarId: key.calendarId,
+            })
+            .andWhere('cd.date = :date', { date: key.date })
+            .getOne();
+        return model ? CalendarDateDtoBuilder.buildFromModel(model) : null;
+    }
+
+    /** 呼び出し側のトランザクションの中で、メモだけを書く */
+    async setMemo(
+        manager: EntityManager,
+        key: { calendarId: string; date: string },
+        memo: string,
+    ): Promise<void> {
+        await manager
+            .createQueryBuilder()
+            .update(CalendarDateModel)
+            .set({ memo })
+            .where('calendar_id = :calendarId', { calendarId: key.calendarId })
+            .andWhere('date = :date', { date: key.date })
+            .execute();
     }
 
     /** 消した行の calendarId と date を返す（失効するダイヤと、過ぎた日かを知るため） */

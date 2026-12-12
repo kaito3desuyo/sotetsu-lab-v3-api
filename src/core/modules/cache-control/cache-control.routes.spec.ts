@@ -2,6 +2,7 @@ import { Reflector } from '@nestjs/core';
 import { AgencyV3Controller } from '../../../libs/agency/presentation/agency.v3.controller.js';
 import { CalendarDateV3Controller } from '../../../libs/calendar/presentation/calendar-date.v3.controller.js';
 import { CalendarV3Controller } from '../../../libs/calendar/presentation/calendar.v3.controller.js';
+import { SpecialTimetableV3Controller } from '../../../libs/calendar/presentation/special-timetable.v3.controller.js';
 import { FormationV3Controller } from '../../../libs/formation/presentation/formation.v3.controller.js';
 import { OperationSightingV3Controller } from '../../../libs/operation-sighting/presentation/operation-sighting.v3.controller.js';
 import { OperationV3Controller } from '../../../libs/operation/presentation/operation.v3.controller.js';
@@ -48,6 +49,8 @@ const TABLE: [AnyController, string, string][] = [
     // C 時刻表
     [TripBlockV3Controller, 'findManyByFilter', TIMETABLE],
     [TripBlockV3Controller, 'findOneById', TIMETABLE],
+    [SpecialTimetableV3Controller, 'findMany', TIMETABLE],
+    [SpecialTimetableV3Controller, 'findOne', TIMETABLE],
     [OperationV3Controller, 'findManyByCalendarId', TIMETABLE],
     [OperationV3Controller, 'findManyWithTrips', TIMETABLE],
     [OperationV3Controller, 'findManyItineraryLinks', TIMETABLE],
@@ -93,8 +96,8 @@ const read = (controller: AnyController, method: string) =>
     );
 
 describe('v3 GET の Cache-Control', () => {
-    it('表は 32 本', () => {
-        expect(TABLE).toHaveLength(32);
+    it('表は 34 本', () => {
+        expect(TABLE).toHaveLength(34);
     });
 
     it.each(TABLE.map(([c, m, v]) => [`${c.name}.${m}`, c, m, v] as const))(
