@@ -11,7 +11,7 @@
 
 ## 背景
 
-- ADR-0025 の `PUT /v3/special-timetables/:id/replaced-trips` は、列車を親の定期から運休日つきダイヤへ付け替える。付け替えた列車は、`calendar_id = <親の定期>` で引く今の読み取りには出ない。
+- （ADR-0027 で、臨時ダイヤの口は `/v3/calendars` の下へ移った。以下は当時の呼び名。）ADR-0025 の `PUT /v3/special-timetables/:id/replaced-trips` は、列車を親の定期から運休日つきダイヤへ付け替える。付け替えた列車は、`calendar_id = <親の定期>` で引く今の読み取りには出ない。
 - 日付で動く読み取り（列車・運用・行程・目撃・時刻断面）は、日付から定期ダイヤを 1 つ決めて引いていた。臨時の日は、その日に有効なダイヤが複数になる。
 - 運用は、臨時が定期を置き換える日と、定期に足す日がある。どのカレンダーの運用を使うかは、読み取りの側で決める必要がある。
 
@@ -28,7 +28,7 @@
 6. **`trips.extra_calendar_id` を消す。** migration は `1797064089453-DropTripExtraCalendarId`。本番で NULL でない行が 0 件であることを 2026-12-12 に確かめた。client が送る `extraCalendarId` は、API のホワイトリストが捨てる。
     - 出す順番は、API、migration、client 1 の順にする。先に API を出し、古い Lambda の実体が無くなるのを待つ。古い実体はまだこの列を SELECT するためである。そのあとで `npm run migration:run:prod` を流す。逆に流すと、列車を読むすべての口が 500 を返す。
     - client は `fields` に `extraCalendarId` を書いていない（2026-12-12 に client のソースを grep して確かめた）。選択できる列から外しても 400 は出ない。
-7. **spec 4.3 の「親と子のカレンダーを `calendar_dates` つきで返す口」は作らない。** 時刻表の ◆ と注記は、`GET /v3/special-timetables?parentCalendarId=` が返す運転日（`operatingDates`）で足りる。運休日つきの運休日は、結んだ臨時の運転日を合わせたもので、client で出せる。
+7. **spec 4.3 の「親と子のカレンダーを `calendar_dates` つきで返す口」は作らない。** 時刻表の ◆ と注記は、`GET /v3/special-timetables?parentCalendarId=`（今は `GET /v3/calendars?kind=special&parentCalendarId=`）が返す運転日（`operatingDates`）で足りる。運休日つきの運休日は、結んだ臨時の運転日を合わせたもので、client で出せる。
 
 ## 結果
 

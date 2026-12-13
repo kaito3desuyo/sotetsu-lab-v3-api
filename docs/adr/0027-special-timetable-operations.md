@@ -1,4 +1,4 @@
-# ADR-0027: 臨時ダイヤの運用は臨時ダイヤの下の口で作る
+# ADR-0027: 臨時ダイヤの運用は臨時ダイヤの下の口で作る（口は /v3/calendars）
 
 - **日時**: 2026-12-13
 - **Agent**: Claude Opus 5.5（実装は Claude Sonnet 5.5）
@@ -17,10 +17,17 @@
 
 ## 決定
 
-1. **エンドポイントは臨時ダイヤの下に置く。** 定期の運用は、今までどおり API から作れない。どれも `@RBAC(EDITOR, MANAGER)` を付ける。
-    - `POST /v3/special-timetables/:id/operations`（body `{ operationNumbers: string[] }`、1〜50 個）は運用を足し、足した運用を返す（201）。
-    - `DELETE /v3/special-timetables/:id/operations/:operationId`（204）。運用が見つからない、またはその臨時の運用でないときは 404 を返す。
-    - `POST /v3/special-timetables/:id/operations/copy-from-parent`（201）は replace のときだけ使える。
+1. **エンドポイントは `/v3/calendars` の下に置く。** 集約の根はカレンダー（ADR-0025 決定 1）なので、URL も根に合わせる（2026-12-13 にユーザーが決めた）。臨時ダイヤ専用の `/v3/special-timetables` は置かず、別名も残さない（呼ぶ client はまだ無い）。定期の運用は、今までどおり API から作れない。書き込みの口は `@RBAC(EDITOR, MANAGER)` を付ける。口は `CalendarV3Controller` に集め、`CalendarV3Module` が `SpecialTimetableV3Service` も持つ。`/active` と `/as/of/:date` は `/:id` より前に書く。
+    - 読み取り（`@RBAC` なし）
+        - `GET /v3/calendars?kind=special[&parentCalendarId=]` は臨時ダイヤの一覧を返す。`kind` は `special` だけ受ける（それ以外は 422）。`kind` なしは今までの一覧のまま。
+        - `GET /v3/calendars/:id` は今までの項目に `kind`（regular / special / cancellable）を足す。臨時のときだけ `parentCalendarIds`・`operationMode`・`operatingDates`・`replacedTripIds` も足す。足すだけなので、既存の読み手は変わらない。`fields` を付けたときは選んだ列だけを返し、`kind` も足さない。CDN と共有キャッシュは `calendar:<id>` で捨てる。書き込みが捨てるタグは変わらない（読み取りは API の共有キャッシュに載せていない）。
+    - 書き込み
+        - `POST /v3/calendars` は臨時ダイヤを作る（body は今までと同じ）。定期・運休日つきを作る口は無い。body の `kind` は省ける。付けるなら `special` だけで、それ以外は 422 にする。省いたまま ValidationPipe の whitelist で黙って落ちると、`kind: regular` を送っても臨時ができてしまうためである。
+        - `PATCH /v3/calendars/:id`、`DELETE /v3/calendars/:id`、`PUT /v3/calendars/:id/replaced-trips` は臨時にだけ効く。臨時でないカレンダーには `UseCaseError`（422）を返す。
+    - 運用
+        - `POST /v3/calendars/:id/operations`（body `{ operationNumbers: string[] }`、1〜50 個）は運用を足し、足した運用を返す（201）。
+        - `DELETE /v3/calendars/:id/operations/:operationId`（204）。運用が見つからない、またはその臨時の運用でないときは 404 を返す。
+        - `POST /v3/calendars/:id/operations/copy-from-parent`（201）は replace のときだけ使える。
 2. **書き込みは `SpecialTimetableV3Service` の既存の流れに載せる。** advisory lock、関わる定期の行のロックと読み込み、`TimetablePolicy`、保存、コミットの順にする。`removeOperation` は、定期の行を先に読み込んでから運用の行をロックする（ロックの順を、トリップブロックの保存と食い違わせないため）。コミットのあとに、`calendar:<臨時>` と親を CDN と共有キャッシュから捨て、socket に知らせる。
 3. **断る条件は `TimetablePolicy` に足す。** どれも 422 で、`UseCaseError` を使う。
     - `addOperations` は、次のどれかなら断る。`operationMode === 'none'` の臨時に足す。同じ臨時の中で運用番号が重なる。append の運用番号が親の定期の運用番号と同じ。append どうしで同じ日に同じ運用番号を持つ。最後の append どうしの重なりは、これまでも `TimetablePolicy` が断っていた。運用を足すときにも同じ検査を通す。さらに、同じ日に有効な、逆の扱いの臨時（append に足すなら replace、replace に足すなら append）の運用番号と重なるときも断る。
@@ -52,6 +59,7 @@
 
 - `TimetablePolicy` の spec に、断る場合と通る場合の両方を書いた。append の運用番号が親と同じなら 422、別の日の append とだけ重なるなら通る。
 - service と controller の spec で、RBAC、201、422、404 を確かめた。
+- 口を `/v3/calendars` に移したあとも、e2e は service を直接呼ぶので変わらない。
 - `test/special-timetable.e2e-spec.ts` は、手元の DB（localhost:54322）で、ロールバックするトランザクションの中で流す。
     - 運用の追加、重なりと親の番号での 422、親の定期の運用を指定したときの 404、削除。
     - 写した運用の数が親と同じになること。運休日つきへ移した列車を写さないこと。写した行の `next` が、写した行だけを指すこと。親の行が変わらないこと。2 度目の写しが 422 になること。別の臨時が置き換えた列車は写り、自分が置き換えた列車は写らないこと。
