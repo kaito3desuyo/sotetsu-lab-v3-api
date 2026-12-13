@@ -1,10 +1,13 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { calendarCacheTags } from '../../../core/modules/cdn-invalidation/cache-tags.js';
 import { CdnInvalidation } from '../../../core/modules/cdn-invalidation/cdn-invalidation.js';
 import { SharedCache } from '../../../core/modules/shared-cache/shared-cache.js';
 import { SocketSignal } from '../../../core/modules/socket-signal/socket-signal.js';
+import { OperationCommand } from '../../operation/infrastructure/commands/operation.command.js';
+import { OperationsDtoBuilder } from '../../operation/infrastructure/builders/operation.dto.builder.js';
+import { OperationDetailsDto } from '../../operation/usecase/dtos/operation-details.dto.js';
 import { TripCalendarCommand } from '../../trip/infrastructure/commands/trip-calendar.command.js';
 import { SpecialCalendar } from '../domain/calendar.domain.js';
 import {
@@ -36,6 +39,7 @@ export class SpecialTimetableV3Service {
         private readonly cdnInvalidation: CdnInvalidation,
         private readonly sharedCache: SharedCache,
         private readonly socketSignal: SocketSignal,
+        private readonly operationCommand: OperationCommand,
     ) {}
 
     async findMany(params: {
@@ -132,6 +136,70 @@ export class SpecialTimetableV3Service {
         });
         await this.#afterCommit(changes);
         return this.#getOne(id);
+    }
+
+    async addOperations(
+        id: string,
+        operationNumbers: string[],
+    ): Promise<OperationDetailsDto[]> {
+        const { changes, created } = await this.dataSource.transaction(
+            async (manager) => {
+                await lockTimetableWrites(manager);
+                const current = await this.#findSpecial(manager, id);
+                const snapshot = await this.snapshotLoader.load(
+                    manager,
+                    current.props.parentIds,
+                    { dates: current.props.operatingDates },
+                );
+                const result = TimetablePolicy.addOperations(snapshot, {
+                    specialId: id,
+                    operationNumbers,
+                });
+                await this.#persist(manager, result);
+                const models = await this.operationCommand.insertMany(
+                    manager,
+                    result.operationsToCreate ?? [],
+                );
+                return { changes: result, created: models };
+            },
+        );
+        await this.#afterCommit(changes);
+        return OperationsDtoBuilder.buildFromModel(created);
+    }
+
+    async removeOperation(id: string, operationId: string): Promise<void> {
+        const changes = await this.dataSource.transaction(async (manager) => {
+            await lockTimetableWrites(manager);
+            const current = await this.#findSpecial(manager, id);
+            const operation = await this.operationCommand.findById(
+                manager,
+                operationId,
+            );
+            if (!operation || operation.calendarId !== id) {
+                throw new NotFoundException('運用が見つかりません');
+            }
+            const snapshot = await this.snapshotLoader.load(
+                manager,
+                current.props.parentIds,
+                { dates: current.props.operatingDates },
+            );
+            const usage = await this.operationCommand.countUsage(
+                manager,
+                operationId,
+            );
+            const result = TimetablePolicy.removeOperation(snapshot, {
+                specialId: id,
+                operationId,
+                usage,
+            });
+            await this.#persist(manager, result);
+            await this.operationCommand.deleteByIds(
+                manager,
+                result.operationIdsToDelete ?? [],
+            );
+            return result;
+        });
+        await this.#afterCommit(changes);
     }
 
     async #getOne(id: string): Promise<SpecialTimetableDetailsDto> {

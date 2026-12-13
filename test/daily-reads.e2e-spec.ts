@@ -24,6 +24,7 @@ import { ItinerarySegmentQuery } from '../src/libs/operation/infrastructure/quer
 import { ItinerarySegmentReader } from '../src/libs/operation/usecase/itinerary-segment.reader.js';
 import { OperationCurrentPositionReader } from '../src/libs/operation/usecase/operation-current-position.reader.js';
 import { OperationV3Service } from '../src/libs/operation/usecase/operation.v3.service.js';
+import { OperationCommand } from '../src/libs/operation/infrastructure/commands/operation.command.js';
 import { TripCalendarCommand } from '../src/libs/trip/infrastructure/commands/trip-calendar.command.js';
 
 // 手元の DB だけで動かす。書き込みはすべてロールバックするトランザクションの中
@@ -84,6 +85,7 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
                 { invalidate: async () => undefined } as never,
                 { invalidate: async () => undefined } as never,
                 { send: async () => undefined } as never,
+                new OperationCommand(),
             );
             // 書き込みと同じトランザクションの manager で読む
             const calendarQuery = new CalendarQuery(

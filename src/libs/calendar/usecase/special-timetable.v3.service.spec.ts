@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { UniqueEntityId } from '../../../core/classes/unique-entity-id.js';
 import {
@@ -91,6 +92,33 @@ describe('SpecialTimetableV3Service', () => {
                     calls.push('socket');
                 }),
             },
+            operations: {
+                findById: vi.fn(),
+                insertMany: vi.fn(
+                    async (
+                        _m: unknown,
+                        items: {
+                            calendarId: string;
+                            operationNumber: string;
+                        }[],
+                    ) => {
+                        calls.push('insertOperations');
+                        return items.map((i, n) => ({
+                            id: `op-${n}`,
+                            createdAt: new Date(0),
+                            updatedAt: new Date(0),
+                            ...i,
+                        }));
+                    },
+                ),
+                deleteByIds: vi.fn(async () => {
+                    calls.push('deleteOperations');
+                }),
+                countUsage: vi.fn(async () => ({
+                    tripOperationListCount: 0,
+                    sightingCount: 0,
+                })),
+            },
         };
     }
 
@@ -113,6 +141,7 @@ describe('SpecialTimetableV3Service', () => {
             deps.cdn as never,
             deps.shared as never,
             deps.socket as never,
+            deps.operations as never,
         );
     });
 
@@ -305,5 +334,113 @@ describe('SpecialTimetableV3Service', () => {
             UseCaseError,
         );
         expect(deps.loader.load).not.toHaveBeenCalled();
+    });
+
+    const appendSpecial = () => {
+        const special = SpecialCalendar.create({
+            serviceId: 's',
+            calendarName: '臨時',
+            parents: [snapshot.regulars[0]],
+            operationMode: 'append',
+            operatingDates: ['2027-03-20'],
+        });
+        snapshot.specials = [special];
+        deps.repository.findById.mockResolvedValue(special);
+        return special;
+    };
+
+    it('addOperations は運用を書いてから、臨時と親の失効タグを出す', async () => {
+        const special = appendSpecial();
+
+        const result = await service.addOperations(special.id.value, [
+            '91K',
+            '92K',
+        ]);
+
+        expect(deps.loader.load).toHaveBeenCalledWith(manager, [R1], {
+            dates: ['2027-03-20'],
+        });
+        expect(calls.slice(0, 5)).toEqual([
+            'begin',
+            LOCK,
+            'load',
+            'moveTrips',
+            'insertOperations',
+        ]);
+        expect(calls[5]).toBe('commit');
+        expect(result.map((o) => o.operationNumber)).toEqual(['91K', '92K']);
+        const tags = [`calendar:${special.id.value}`, `calendar:${R1}`];
+        expect(deps.cdn.invalidate).toHaveBeenCalledWith({
+            tags: expect.arrayContaining(tags),
+        });
+        expect(deps.shared.invalidate).toHaveBeenCalledWith({
+            tags: expect.arrayContaining(tags),
+        });
+        expect(deps.socket.send).toHaveBeenCalledWith({ type: 'timetable' });
+    });
+
+    it('addOperations は親と同じ番号なら 422 で、書かず失効もしない', async () => {
+        const special = appendSpecial();
+        snapshot.operationNumbers = new Map([[R1, ['10']]]);
+
+        await expect(
+            service.addOperations(special.id.value, ['10']),
+        ).rejects.toBeInstanceOf(UseCaseError);
+        expect(deps.operations.insertMany).not.toHaveBeenCalled();
+        expect(deps.cdn.invalidate).not.toHaveBeenCalled();
+    });
+
+    it('removeOperation は消してから、臨時と親の失効タグを出す', async () => {
+        const special = appendSpecial();
+        deps.operations.findById.mockResolvedValue({
+            id: 'op-1',
+            calendarId: special.id.value,
+        });
+
+        await service.removeOperation(special.id.value, 'op-1');
+
+        expect(deps.operations.deleteByIds).toHaveBeenCalledWith(manager, [
+            'op-1',
+        ]);
+        const tags = [`calendar:${special.id.value}`, `calendar:${R1}`];
+        expect(deps.cdn.invalidate).toHaveBeenCalledWith({
+            tags: expect.arrayContaining(tags),
+        });
+        expect(deps.shared.invalidate).toHaveBeenCalledWith({
+            tags: expect.arrayContaining(tags),
+        });
+    });
+
+    it('removeOperation は別の臨時の運用・無い運用なら 404', async () => {
+        const special = appendSpecial();
+        deps.operations.findById.mockResolvedValueOnce({
+            id: 'op-1',
+            calendarId: 'other',
+        });
+        await expect(
+            service.removeOperation(special.id.value, 'op-1'),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        deps.operations.findById.mockResolvedValueOnce(null);
+        await expect(
+            service.removeOperation(special.id.value, 'op-2'),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        expect(deps.operations.deleteByIds).not.toHaveBeenCalled();
+        expect(deps.cdn.invalidate).not.toHaveBeenCalled();
+    });
+
+    it('removeOperation は割り当てか目撃が残っていれば 422', async () => {
+        const special = appendSpecial();
+        deps.operations.findById.mockResolvedValue({
+            id: 'op-1',
+            calendarId: special.id.value,
+        });
+        deps.operations.countUsage.mockResolvedValue({
+            tripOperationListCount: 0,
+            sightingCount: 1,
+        });
+        await expect(
+            service.removeOperation(special.id.value, 'op-1'),
+        ).rejects.toBeInstanceOf(UseCaseError);
+        expect(deps.operations.deleteByIds).not.toHaveBeenCalled();
     });
 });

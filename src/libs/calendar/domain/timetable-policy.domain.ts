@@ -425,6 +425,27 @@ export class TimetablePolicy {
                 },
             );
         }
+        // 追加の臨時の運用番号が、新しい親の運用番号と同じになる付け替えは拒む
+        // （親の運用番号は snapshot.operationNumbers に親の id で入っている）
+        const ownNumbers = snapshot.operationNumbers.get(id) ?? [];
+        if (
+            patch.parentCalendarIds !== undefined &&
+            special.props.operationMode === 'append' &&
+            ownNumbers.length > 0
+        ) {
+            const parentNumbers = new Set(
+                patch.parentCalendarIds.flatMap(
+                    (pid) => snapshot.operationNumbers.get(pid) ?? [],
+                ),
+            );
+            const clash = ownNumbers.find((n) => parentNumbers.has(n));
+            if (clash !== undefined) {
+                throw new UseCaseError(
+                    '運用番号が新しい親の定期の運用番号と同じになるため、親を付け替えられません',
+                    { calendarId: id, operationNumber: clash },
+                );
+            }
+        }
         special.update({
             calendarName: patch.calendarName,
             operationMode: patch.operationMode,

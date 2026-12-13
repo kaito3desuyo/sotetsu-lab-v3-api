@@ -776,4 +776,41 @@ describe('TimetablePolicy 運用の足す・消す・写す', () => {
             },
         );
     });
+
+    it('update: 運用のある append の親を、同じ番号の運用を持つ親へ付け替えると拒む', () => {
+        const { weekday, holiday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-22'], 'append');
+        const snapshot = snap({
+            regulars: [weekday, holiday],
+            specials: [sp],
+            operationNumbers: new Map([
+                [sp.id.value, ['91K']],
+                [holiday.id.value, ['91K']],
+            ]),
+        });
+        expect(() =>
+            TimetablePolicy.updateSpecial(snapshot, sp.id.value, {
+                parentCalendarIds: [holiday.id.value],
+            }),
+        ).toThrow('新しい親');
+    });
+
+    it('update: 番号が重ならない付け替えは通る', () => {
+        const { weekday, holiday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-22'], 'append');
+        const snapshot = snap({
+            regulars: [weekday, holiday],
+            specials: [sp],
+            operationNumbers: new Map([
+                [sp.id.value, ['91K']],
+                [holiday.id.value, ['10']],
+            ]),
+        });
+        // 運転日が新しい親で有効でなければ別の理由で拒まれるので、運転日は変えず親を足すだけにする
+        expect(() =>
+            TimetablePolicy.updateSpecial(snapshot, sp.id.value, {
+                parentCalendarIds: [weekday.id.value, holiday.id.value],
+            }),
+        ).not.toThrow();
+    });
 });

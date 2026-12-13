@@ -7,6 +7,7 @@ import { SpecialTimetableQuery } from '../src/libs/calendar/infrastructure/queri
 import { CalendarRepository } from '../src/libs/calendar/infrastructure/repositories/calendar.repository.js';
 import { SpecialTimetableV3Service } from '../src/libs/calendar/usecase/special-timetable.v3.service.js';
 import { TimetableSnapshotLoader } from '../src/libs/calendar/usecase/timetable-snapshot.loader.js';
+import { OperationCommand } from '../src/libs/operation/infrastructure/commands/operation.command.js';
 import { TripCalendarCommand } from '../src/libs/trip/infrastructure/commands/trip-calendar.command.js';
 
 // 手元の DB だけで動かす。書き込みはすべてロールバックするトランザクションの中
@@ -73,6 +74,7 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                         signals += 1;
                     },
                 } as never,
+                new OperationCommand(),
             );
 
             const holidayRows: { id: string }[] = await queryRunner.query(
@@ -202,6 +204,45 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 [cancellableId],
             );
             expect(Number(gone[0].n)).toBe(0);
+
+            // 運用: 足す → 親と同じ番号・重なる番号は 422 → 消す
+            const parentOps: { operation_number: string }[] =
+                await queryRunner.query(
+                    'SELECT operation_number FROM operations WHERE calendar_id = $1 LIMIT 1',
+                    [holidayId],
+                );
+            const added = await service.addOperations(created.id, ['91K']);
+            expect(added.map((o) => o.operationNumber)).toEqual(['91K']);
+            expect(added[0].calendarId).toBe(created.id);
+            await expect(
+                service.addOperations(created.id, ['91K']),
+            ).rejects.toThrow(/重なって/);
+            if (parentOps.length > 0) {
+                await expect(
+                    service.addOperations(created.id, [
+                        parentOps[0].operation_number,
+                    ]),
+                ).rejects.toThrow(/親の定期と同じ/);
+            }
+            await expect(
+                service.removeOperation(
+                    created.id,
+                    parentOps.length > 0
+                        ? (
+                              await queryRunner.query(
+                                  'SELECT id FROM operations WHERE calendar_id = $1 LIMIT 1',
+                                  [holidayId],
+                              )
+                          )[0].id
+                        : '00000000-0000-4000-8000-000000000000',
+                ),
+            ).rejects.toThrow(/運用が見つかりません/);
+            await service.removeOperation(created.id, added[0].id);
+            const left: { n: string }[] = await queryRunner.query(
+                'SELECT count(*) AS n FROM operations WHERE calendar_id = $1',
+                [created.id],
+            );
+            expect(Number(left[0].n)).toBe(0);
 
             // 削除
             await service.deleteOneById(created.id);

@@ -18,11 +18,14 @@ import { CacheControl } from '../../../core/modules/cache-control/cache-control.
 import { RBAC } from '../../../core/modules/rbac/rbac.decorator.js';
 import { RBACGuard } from '../../../core/modules/rbac/rbac.guard.js';
 import { Role } from '../../../core/modules/rbac/role.enum.js';
+import { OperationDetailsDto } from '../../operation/usecase/dtos/operation-details.dto.js';
+import { AddOperationsDto } from '../usecase/dtos/add-operations.dto.js';
 import { CreateSpecialTimetableDto } from '../usecase/dtos/create-special-timetable.dto.js';
 import { ReplacedTripsDto } from '../usecase/dtos/replaced-trips.dto.js';
 import { SpecialTimetableDetailsDto } from '../usecase/dtos/special-timetable-details.dto.js';
 import { UpdateSpecialTimetableDto } from '../usecase/dtos/update-special-timetable.dto.js';
 import { SpecialTimetableFindManyParam } from '../usecase/params/special-timetable-find-many.param.js';
+import { SpecialTimetableOperationIdParam } from '../usecase/params/special-timetable-operation-id.param.js';
 import { SpecialTimetableIdParam } from '../usecase/params/special-timetable-id.param.js';
 import { SpecialTimetableV3Service } from '../usecase/special-timetable.v3.service.js';
 
@@ -85,6 +88,30 @@ export class SpecialTimetableV3Controller {
         return this.specialTimetableV3Service.setReplacedTrips(
             param.id,
             body.tripIds,
+        );
+    }
+
+    @Post('/:id/operations')
+    @RBAC(Role.EDITOR, Role.MANAGER)
+    async postOperations(
+        @Param() param: SpecialTimetableIdParam,
+        @Body() body: AddOperationsDto,
+    ): Promise<OperationDetailsDto[]> {
+        return this.specialTimetableV3Service.addOperations(
+            param.id,
+            body.operationNumbers,
+        );
+    }
+
+    @Delete('/:id/operations/:operationId')
+    @RBAC(Role.EDITOR, Role.MANAGER)
+    @HttpCode(HttpStatus.NO_CONTENT)
+    async deleteOperation(
+        @Param() param: SpecialTimetableOperationIdParam,
+    ): Promise<void> {
+        await this.specialTimetableV3Service.removeOperation(
+            param.id,
+            param.operationId,
         );
     }
 }

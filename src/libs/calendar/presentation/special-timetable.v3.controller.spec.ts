@@ -35,6 +35,8 @@ describe('SpecialTimetableV3Controller', () => {
         update: vi.fn(),
         deleteOneById: vi.fn(),
         setReplacedTrips: vi.fn(),
+        addOperations: vi.fn(),
+        removeOperation: vi.fn(),
     };
 
     beforeAll(async () => {
@@ -68,6 +70,8 @@ describe('SpecialTimetableV3Controller', () => {
         service.update.mockResolvedValue({ id: ID });
         service.setReplacedTrips.mockResolvedValue({ id: ID });
         service.deleteOneById.mockResolvedValue(undefined);
+        service.addOperations.mockResolvedValue([]);
+        service.removeOperation.mockResolvedValue(undefined);
     });
 
     const status = validationPipeOptions.errorHttpStatusCode;
@@ -79,6 +83,8 @@ describe('SpecialTimetableV3Controller', () => {
             'patch',
             'delete',
             'putReplacedTrips',
+            'postOperations',
+            'deleteOperation',
         ] as const) {
             expect(
                 reflector.get(
@@ -175,5 +181,45 @@ describe('SpecialTimetableV3Controller', () => {
             .put(`/${ID}/replaced-trips`)
             .send({});
         expect(missing.status).toBe(status);
+    });
+
+    it('POST /:id/operations は 201 で service.addOperations に渡す', async () => {
+        const res = await request(app.getHttpServer())
+            .post(`/${ID}/operations`)
+            .send({ operationNumbers: ['91K'] });
+        expect(res.status).toBe(201);
+        expect(service.addOperations).toHaveBeenCalledWith(ID, ['91K']);
+    });
+
+    it.each([
+        ['空', { operationNumbers: [] }],
+        ['無い', {}],
+        [
+            '51 個',
+            { operationNumbers: Array.from({ length: 51 }, (_, i) => `${i}`) },
+        ],
+        ['空文字', { operationNumbers: [''] }],
+        ['文字列でない', { operationNumbers: [1] }],
+    ])(
+        'POST /:id/operations は operationNumbers が%sなら 422',
+        async (_l, body) => {
+            const res = await request(app.getHttpServer())
+                .post(`/${ID}/operations`)
+                .send(body);
+            expect(res.status).toBe(status);
+            expect(service.addOperations).not.toHaveBeenCalled();
+        },
+    );
+
+    it('DELETE /:id/operations/:operationId は 204、uuid でなければ 422', async () => {
+        const res = await request(app.getHttpServer()).delete(
+            `/${ID}/operations/${PARENT}`,
+        );
+        expect(res.status).toBe(204);
+        expect(service.removeOperation).toHaveBeenCalledWith(ID, PARENT);
+        const ng = await request(app.getHttpServer()).delete(
+            `/${ID}/operations/x`,
+        );
+        expect(ng.status).toBe(status);
     });
 });
