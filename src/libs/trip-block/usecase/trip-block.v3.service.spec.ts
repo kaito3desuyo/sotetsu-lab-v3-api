@@ -220,7 +220,10 @@ describe('TripBlockV3Service - findManyByFilter', () => {
 
     it('子の一覧が共有キャッシュに当たれば、子を DB から引かない', async () => {
         mockSharedCache.getOrLoad.mockImplementation(
-            async (params: { namespace: string; load: () => Promise<unknown> }) =>
+            async (params: {
+                namespace: string;
+                load: () => Promise<unknown>;
+            }) =>
                 params.namespace === 'calendar-children'
                     ? ['S']
                     : params.load(),
@@ -293,11 +296,7 @@ describe('TripBlockV3Service - findManyByFilter', () => {
         await service.findManyByFilter({ calendarId: 'c1', tripDirection: 0 });
 
         expect(callsOf('trip-blocks-v2')).toHaveLength(1);
-        expect(callsOf('trip-blocks-v2')[0].key).toEqual([
-            'c1',
-            0,
-            '',
-        ]);
+        expect(callsOf('trip-blocks-v2')[0].key).toEqual(['c1', 0, '']);
     });
 
     it('不正な要求はキャッシュに触れずに 400', async () => {
@@ -593,6 +592,50 @@ describe('TripBlockV3Service - 次の運用の検め', () => {
         expect(
             mockTripBlockCommand.replaceOneTripBlockByDomain,
         ).toHaveBeenCalledTimes(1);
+    });
+
+    it('親から写した行（定期の列車に臨時の運用）は、臨時のダイヤの区間で突き合わせて保存できる', async () => {
+        mockOperationQuery.findCalendarIdByOperationIds.mockResolvedValue([
+            { operationId: 'opS', calendarId: 'special', tripCalendarId: 'p' },
+        ]);
+        mockItinerarySegmentQuery.findManyByCalendarId.mockImplementation(
+            async ({ calendarId }: { calendarId: string }) =>
+                calendarId === 'special' ? [seg('a', 'b'), seg('b', null)] : [],
+        );
+        vi.spyOn(TripBlockDomainBuilder, 'buildFromReplaceDto').mockReturnValue(
+            {} as never,
+        );
+        mockTripBlockCommand.replaceOneTripBlockByDomain.mockResolvedValue({});
+        await expect(
+            service.replaceOneTripBlock({
+                id: 'blk',
+                dto: {
+                    trips: [
+                        {
+                            calendarId: 'p',
+                            tripOperationLists: [
+                                {
+                                    id: 'a',
+                                    operationId: 'opS',
+                                    nextTripOperationListId: 'b',
+                                },
+                                {
+                                    id: 'b',
+                                    operationId: 'opS',
+                                    nextTripOperationListId: null,
+                                },
+                            ],
+                        },
+                    ],
+                } as never,
+            }),
+        ).resolves.toBeDefined();
+        expect(
+            mockItinerarySegmentQuery.findManyByCalendarId,
+        ).toHaveBeenCalledWith({ calendarId: 'special' });
+        expect(
+            mockItinerarySegmentQuery.findManyByCalendarId,
+        ).not.toHaveBeenCalledWith({ calendarId: 'p' });
     });
 
     it('ダイヤのない列車に次の運用は付けられない', async () => {
