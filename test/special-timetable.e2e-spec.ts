@@ -315,6 +315,25 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                         [parentId],
                     ),
                 );
+            // 置き換える列車の行を指す親の行を 1 つ作る（ロールバックの中）。
+            // 手元のデータに無くても、写した行の next が NULL になる確かめを必ず流すため
+            const linkRows: { a: string; b: string }[] = await runner.query(
+                `SELECT a.id AS a, b.id AS b
+                 FROM trip_operation_lists b
+                 JOIN operations o ON o.id = b.operation_id AND o.calendar_id = $1
+                 JOIN trip_operation_lists a ON a.operation_id = b.operation_id
+                 WHERE b.trip_id = $2 AND a.trip_id <> $2
+                   AND a.next_trip_operation_list_id IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM trip_operation_lists x
+                                   WHERE x.next_trip_operation_list_id = b.id)
+                 ORDER BY a.id, b.id LIMIT 1`,
+                [parentId, replacedTripId],
+            );
+            expect(linkRows).toHaveLength(1);
+            await runner.query(
+                'UPDATE trip_operation_lists SET next_trip_operation_list_id = $1 WHERE id = $2',
+                [linkRows[0].b, linkRows[0].a],
+            );
             const parentBefore = await snapshotParent();
             const parentOps: { n: string }[] = await runner.query(
                 'SELECT count(*) AS n FROM operations WHERE calendar_id = $1',
@@ -401,6 +420,10 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 [parentId, created.id],
             );
             expect(pairs.length).toBeGreaterThan(0);
+            expect(
+                pairs.filter((r) => r.parent_next_trip === replacedTripId)
+                    .length,
+            ).toBeGreaterThan(0);
             for (const r of pairs) {
                 expect([r.s2, r.e2, r.st2, r.et2]).toEqual([
                     r.s1,
