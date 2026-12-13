@@ -1,12 +1,13 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
+import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import { calendarCacheTags } from '../../../core/modules/cdn-invalidation/cache-tags.js';
 import { CdnInvalidation } from '../../../core/modules/cdn-invalidation/cdn-invalidation.js';
 import { SharedCache } from '../../../core/modules/shared-cache/shared-cache.js';
 import { SocketSignal } from '../../../core/modules/socket-signal/socket-signal.js';
-import { OperationCommand } from '../../operation/infrastructure/commands/operation.command.js';
 import { OperationsDtoBuilder } from '../../operation/infrastructure/builders/operation.dto.builder.js';
+import { OperationCommand } from '../../operation/infrastructure/commands/operation.command.js';
 import { OperationDetailsDto } from '../../operation/usecase/dtos/operation-details.dto.js';
 import { TripCalendarCommand } from '../../trip/infrastructure/commands/trip-calendar.command.js';
 import { SpecialCalendar } from '../domain/calendar.domain.js';
@@ -171,9 +172,12 @@ export class SpecialTimetableV3Service {
         const changes = await this.dataSource.transaction(async (manager) => {
             await lockTimetableWrites(manager);
             const current = await this.#findSpecial(manager, id);
+            // 運用の行を FOR UPDATE で押さえてから使用数を数える。押さえないと、数えたあとに
+            // 目撃が投稿されて、消すときに外部キー違反（500）になる。押さえれば投稿側が待つ
             const operation = await this.operationCommand.findById(
                 manager,
                 operationId,
+                { lock: true },
             );
             if (!operation || operation.calendarId !== id) {
                 throw new NotFoundException('運用が見つかりません');
@@ -200,6 +204,38 @@ export class SpecialTimetableV3Service {
             return result;
         });
         await this.#afterCommit(changes);
+    }
+
+    async copyOperationsFromParent(id: string): Promise<OperationDetailsDto[]> {
+        const { changes, created } = await this.dataSource.transaction(
+            async (manager) => {
+                await lockTimetableWrites(manager);
+                const current = await this.#findSpecial(manager, id);
+                const snapshot = await this.snapshotLoader.load(
+                    manager,
+                    current.props.parentIds,
+                    { dates: current.props.operatingDates },
+                );
+                const result = TimetablePolicy.copyParentOperations(snapshot, {
+                    specialId: id,
+                });
+                await this.#persist(manager, result);
+                const { operationCopy } = result;
+                if (!operationCopy) {
+                    throw new UnexpectedError(
+                        '運用を写す指示が返りませんでした',
+                        { calendarId: id },
+                    );
+                }
+                const models = await this.operationCommand.copyFromParent(
+                    manager,
+                    operationCopy,
+                );
+                return { changes: result, created: models };
+            },
+        );
+        await this.#afterCommit(changes);
+        return OperationsDtoBuilder.buildFromModel(created);
     }
 
     async #getOne(id: string): Promise<SpecialTimetableDetailsDto> {

@@ -111,6 +111,18 @@ describe('SpecialTimetableV3Service', () => {
                         }));
                     },
                 ),
+                copyFromParent: vi.fn(async () => {
+                    calls.push('copyOperations');
+                    return [
+                        {
+                            id: 'op-n',
+                            calendarId: 'x',
+                            operationNumber: '100',
+                            createdAt: new Date(0),
+                            updatedAt: new Date(0),
+                        },
+                    ];
+                }),
                 deleteByIds: vi.fn(async () => {
                     calls.push('deleteOperations');
                 }),
@@ -399,6 +411,9 @@ describe('SpecialTimetableV3Service', () => {
 
         await service.removeOperation(special.id.value, 'op-1');
 
+        expect(deps.operations.findById).toHaveBeenCalledWith(manager, 'op-1', {
+            lock: true,
+        });
         expect(deps.operations.deleteByIds).toHaveBeenCalledWith(manager, [
             'op-1',
         ]);
@@ -442,5 +457,47 @@ describe('SpecialTimetableV3Service', () => {
             service.removeOperation(special.id.value, 'op-1'),
         ).rejects.toBeInstanceOf(UseCaseError);
         expect(deps.operations.deleteByIds).not.toHaveBeenCalled();
+    });
+
+    it('copyOperationsFromParent は replace なら写してから、臨時と親の失効タグを出す', async () => {
+        const special = SpecialCalendar.create({
+            serviceId: 's',
+            calendarName: '臨時',
+            parents: [snapshot.regulars[0]],
+            operationMode: 'replace',
+            operatingDates: ['2027-03-20'],
+        });
+        snapshot.specials = [special];
+        deps.repository.findById.mockResolvedValue(special);
+
+        const result = await service.copyOperationsFromParent(special.id.value);
+
+        expect(deps.operations.copyFromParent).toHaveBeenCalledWith(manager, {
+            fromCalendarId: R1,
+            toCalendarId: special.id.value,
+        });
+        expect(calls.slice(0, 5)).toEqual([
+            'begin',
+            LOCK,
+            'load',
+            'moveTrips',
+            'copyOperations',
+        ]);
+        expect(result.map((o) => o.operationNumber)).toEqual(['100']);
+        expect(deps.cdn.invalidate).toHaveBeenCalledWith({
+            tags: expect.arrayContaining([
+                `calendar:${special.id.value}`,
+                `calendar:${R1}`,
+            ]),
+        });
+    });
+
+    it('copyOperationsFromParent は append か、運用が既にあれば 422 で写さない', async () => {
+        const special = appendSpecial();
+        await expect(
+            service.copyOperationsFromParent(special.id.value),
+        ).rejects.toBeInstanceOf(UseCaseError);
+        expect(deps.operations.copyFromParent).not.toHaveBeenCalled();
+        expect(deps.cdn.invalidate).not.toHaveBeenCalled();
     });
 });

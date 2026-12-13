@@ -37,6 +37,7 @@ describe('SpecialTimetableV3Controller', () => {
         setReplacedTrips: vi.fn(),
         addOperations: vi.fn(),
         removeOperation: vi.fn(),
+        copyOperationsFromParent: vi.fn(),
     };
 
     beforeAll(async () => {
@@ -72,6 +73,7 @@ describe('SpecialTimetableV3Controller', () => {
         service.deleteOneById.mockResolvedValue(undefined);
         service.addOperations.mockResolvedValue([]);
         service.removeOperation.mockResolvedValue(undefined);
+        service.copyOperationsFromParent.mockResolvedValue([]);
     });
 
     const status = validationPipeOptions.errorHttpStatusCode;
@@ -85,6 +87,7 @@ describe('SpecialTimetableV3Controller', () => {
             'putReplacedTrips',
             'postOperations',
             'deleteOperation',
+            'postCopyFromParent',
         ] as const) {
             expect(
                 reflector.get(
@@ -219,6 +222,18 @@ describe('SpecialTimetableV3Controller', () => {
         expect(service.removeOperation).toHaveBeenCalledWith(ID, PARENT);
         const ng = await request(app.getHttpServer()).delete(
             `/${ID}/operations/x`,
+        );
+        expect(ng.status).toBe(status);
+    });
+
+    it('POST /:id/operations/copy-from-parent は 201、uuid でなければ 422', async () => {
+        const res = await request(app.getHttpServer()).post(
+            `/${ID}/operations/copy-from-parent`,
+        );
+        expect(res.status).toBe(201);
+        expect(service.copyOperationsFromParent).toHaveBeenCalledWith(ID);
+        const ng = await request(app.getHttpServer()).post(
+            '/x/operations/copy-from-parent',
         );
         expect(ng.status).toBe(status);
     });

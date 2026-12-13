@@ -269,4 +269,121 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
             await dataSource.query('SELECT id, calendar_id FROM trips');
         expect(tripsAfter).toHaveLength(tripsBefore.length);
     });
+
+    it('親から運用を写す（replace・最後にロールバック）', async () => {
+        const runner = dataSource.createQueryRunner();
+        await runner.connect();
+        await runner.startTransaction();
+        try {
+            const { manager } = runner;
+            const service = new SpecialTimetableV3Service(
+                {
+                    transaction: async (cb: (m: typeof manager) => unknown) =>
+                        cb(manager),
+                } as unknown as DataSource,
+                repository,
+                loader,
+                tripCommand,
+                new SpecialTimetableQuery(manager.getRepository(CalendarModel)),
+                { invalidate: async () => undefined } as never,
+                { invalidate: async () => undefined } as never,
+                { send: async () => undefined } as never,
+                new OperationCommand(),
+            );
+            // 運用の割り当てを持つ列車がある定期（親にならない種類の行は除く）
+            const parentRows: { cid: string; tid: string }[] =
+                await runner.query(
+                    `SELECT c.id AS cid, t.id AS tid
+                     FROM calendars c
+                     JOIN trips t ON t.calendar_id = c.id
+                     JOIN trip_operation_lists l ON l.trip_id = t.id
+                     JOIN operations o ON o.id = l.operation_id AND o.calendar_id = c.id
+                     WHERE c.end_date IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM calendar_parents p WHERE p.calendar_id = c.id)
+                       AND NOT EXISTS (SELECT 1 FROM calendar_special_settings s WHERE s.calendar_id = c.id)
+                       AND NOT EXISTS (SELECT 1 FROM calendar_cancellation_sources x WHERE x.cancellable_calendar_id = c.id)
+                     ORDER BY c.start_date DESC, t.id LIMIT 1`,
+                );
+            const { cid: parentId, tid: replacedTripId } = parentRows[0];
+            const snapshotParent = async (): Promise<string> =>
+                JSON.stringify(
+                    await runner.query(
+                        `SELECT o.id AS oid, o.operation_number, l.id, l.trip_id, l.next_trip_operation_list_id
+                         FROM operations o
+                         LEFT JOIN trip_operation_lists l ON l.operation_id = o.id
+                         WHERE o.calendar_id = $1 ORDER BY o.id, l.id`,
+                        [parentId],
+                    ),
+                );
+            const parentBefore = await snapshotParent();
+            const parentOps: { n: string }[] = await runner.query(
+                'SELECT count(*) AS n FROM operations WHERE calendar_id = $1',
+                [parentId],
+            );
+
+            const parent = await repository.findById(manager, parentId);
+            if (!(parent instanceof RegularCalendar)) {
+                throw new Error('親が定期でない');
+            }
+            const date = Array.from(
+                { length: 60 },
+                (_, n) => `2027-03-${String(n + 1).padStart(2, '0')}`,
+            )
+                .map((_, n) => {
+                    const d = new Date(Date.UTC(2027, 2, 1 + n));
+                    return d.toISOString().slice(0, 10);
+                })
+                .find((d) => parent.isActiveOn(d));
+            if (!date) throw new Error('親が有効な日が無い');
+            const created = await service.create({
+                calendarName: 'TEST 写す',
+                parentCalendarIds: [parentId],
+                operationMode: 'replace',
+                operatingDates: [date],
+            });
+            await service.setReplacedTrips(created.id, [replacedTripId]);
+
+            const copied = await service.copyOperationsFromParent(created.id);
+            expect(copied).toHaveLength(Number(parentOps[0].n));
+            expect(copied.every((o) => o.calendarId === created.id)).toBe(true);
+
+            // 置き換えた列車の割り当ては写っていない
+            const moved: { n: string }[] = await runner.query(
+                `SELECT count(*) AS n FROM trip_operation_lists l
+                 JOIN operations o ON o.id = l.operation_id
+                 WHERE o.calendar_id = $1 AND l.trip_id = $2`,
+                [created.id, replacedTripId],
+            );
+            expect(Number(moved[0].n)).toBe(0);
+
+            // 写した行の next は、写した行を指す（親の行を指さない）
+            const stray: { n: string }[] = await runner.query(
+                `SELECT count(*) AS n FROM trip_operation_lists l
+                 JOIN operations o ON o.id = l.operation_id AND o.calendar_id = $1
+                 JOIN trip_operation_lists nx ON nx.id = l.next_trip_operation_list_id
+                 JOIN operations no ON no.id = nx.operation_id
+                 WHERE no.calendar_id <> $1`,
+                [created.id],
+            );
+            expect(Number(stray[0].n)).toBe(0);
+            const linked: { n: string }[] = await runner.query(
+                `SELECT count(*) AS n FROM trip_operation_lists l
+                 JOIN operations o ON o.id = l.operation_id AND o.calendar_id = $1
+                 WHERE l.next_trip_operation_list_id IS NOT NULL`,
+                [created.id],
+            );
+            expect(Number(linked[0].n)).toBeGreaterThan(0);
+
+            // 親の行は変わっていない
+            expect(await snapshotParent()).toBe(parentBefore);
+
+            // 2 回目は 422
+            await expect(
+                service.copyOperationsFromParent(created.id),
+            ).rejects.toThrow(/既にある/);
+        } finally {
+            await runner.rollbackTransaction();
+            await runner.release();
+        }
+    });
 });

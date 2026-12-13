@@ -36,10 +36,10 @@ export interface TimetableChanges {
     /** 消す運用の id。運用の変更でだけ入る */
     operationIdsToDelete?: string[];
     /**
-     * 親の運用を臨時へ写す指示（親ごとに 1 件）。運用と trip_operation_lists の複製は
-     * 呼び出し側が行う
+     * 親の運用を臨時へ写す指示。運用と trip_operation_lists の複製は呼び出し側が行う
+     * （置き換えの臨時の親は 1 つだけ）
      */
-    operationCopies?: { fromCalendarId: string; toCalendarId: string }[];
+    operationCopy?: { fromCalendarId: string; toCalendarId: string };
 }
 
 export interface SpecialPatch {
@@ -656,13 +656,11 @@ export class TimetablePolicy {
                 { calendarId: input.specialId },
             );
         }
-        const all = sp.props.parentIds.flatMap(
-            (pid) => snapshot.operationNumbers.get(pid) ?? [],
-        );
-        if (new Set(all).size !== all.length) {
-            throw new UseCaseError(
-                '親の定期どうしで運用番号が重なるため、写せません',
-                { calendarId: input.specialId },
+        const [parentId] = sp.props.parentIds;
+        if (sp.props.parentIds.length !== 1 || parentId === undefined) {
+            throw new UnexpectedError(
+                '置き換えの臨時の親が 1 つではありません',
+                { calendarId: input.specialId, parentIds: sp.props.parentIds },
             );
         }
         const changes = finalize(work, { targetSpecialId: input.specialId });
@@ -674,10 +672,10 @@ export class TimetablePolicy {
                     ...sp.props.parentIds,
                 ]),
             ],
-            operationCopies: sp.props.parentIds.map((pid) => ({
-                fromCalendarId: pid,
+            operationCopy: {
+                fromCalendarId: parentId,
                 toCalendarId: input.specialId,
-            })),
+            },
         };
     }
 }

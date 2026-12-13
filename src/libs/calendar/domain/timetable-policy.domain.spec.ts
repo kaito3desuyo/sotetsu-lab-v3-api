@@ -729,9 +729,10 @@ describe('TimetablePolicy 運用の足す・消す・写す', () => {
         const c = TimetablePolicy.copyParentOperations(s(weekday, sp), {
             specialId: sp.id.value,
         });
-        expect(c.operationCopies).toEqual([
-            { fromCalendarId: weekday.id.value, toCalendarId: sp.id.value },
-        ]);
+        expect(c.operationCopy).toEqual({
+            fromCalendarId: weekday.id.value,
+            toCalendarId: sp.id.value,
+        });
     });
 
     it('親から写せない: replace でない・運用が既にある', () => {

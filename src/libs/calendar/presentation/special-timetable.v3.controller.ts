@@ -103,6 +103,16 @@ export class SpecialTimetableV3Controller {
         );
     }
 
+    @Post('/:id/operations/copy-from-parent')
+    @RBAC(Role.EDITOR, Role.MANAGER)
+    async postCopyFromParent(
+        @Param() param: SpecialTimetableIdParam,
+    ): Promise<OperationDetailsDto[]> {
+        return this.specialTimetableV3Service.copyOperationsFromParent(
+            param.id,
+        );
+    }
+
     @Delete('/:id/operations/:operationId')
     @RBAC(Role.EDITOR, Role.MANAGER)
     @HttpCode(HttpStatus.NO_CONTENT)
