@@ -127,10 +127,17 @@ export class SpecialTimetableV3Service {
                 current.props.parentIds,
                 { tripIds, dates: current.props.operatingDates },
             );
+            const ownOperationTripIds =
+                await this.operationCommand.findTripIdsReferencedByCalendar(
+                    manager,
+                    id,
+                    tripIds,
+                );
             const result = TimetablePolicy.setReplacedTrips(
                 snapshot,
                 id,
                 tripIds,
+                ownOperationTripIds,
             );
             await this.#persist(manager, result);
             return result;
@@ -172,8 +179,14 @@ export class SpecialTimetableV3Service {
         const changes = await this.dataSource.transaction(async (manager) => {
             await lockTimetableWrites(manager);
             const current = await this.#findSpecial(manager, id);
-            // 運用の行を FOR UPDATE で押さえてから使用数を数える。押さえないと、数えたあとに
+            // 先に snapshot を読む（advisory lock → 定期の行の FOR UPDATE の順を守る）。
+            // そのあとで運用の行を FOR UPDATE で押さえてから使用数を数える。押さえないと、数えたあとに
             // 目撃が投稿されて、消すときに外部キー違反（500）になる。押さえれば投稿側が待つ
+            const snapshot = await this.snapshotLoader.load(
+                manager,
+                current.props.parentIds,
+                { dates: current.props.operatingDates },
+            );
             const operation = await this.operationCommand.findById(
                 manager,
                 operationId,
@@ -182,11 +195,6 @@ export class SpecialTimetableV3Service {
             if (!operation || operation.calendarId !== id) {
                 throw new NotFoundException('運用が見つかりません');
             }
-            const snapshot = await this.snapshotLoader.load(
-                manager,
-                current.props.parentIds,
-                { dates: current.props.operatingDates },
-            );
             const usage = await this.operationCommand.countUsage(
                 manager,
                 operationId,

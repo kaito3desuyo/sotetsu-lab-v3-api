@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { EntityManager } from 'typeorm';
+import { Brackets, EntityManager } from 'typeorm';
 import { OperationSightingModel } from '../../../operation-sighting/infrastructure/models/operation-sighting.model.js';
 import { TripOperationListModel } from '../../../trip/infrastructure/models/trip-operation-list.model.js';
 import { TripModel } from '../../../trip/infrastructure/models/trip.model.js';
@@ -59,6 +59,25 @@ export class OperationCommand {
             .execute();
     }
 
+    /** その臨時の運用が指す列車のうち、渡した列車の id に入っているもの */
+    async findTripIdsReferencedByCalendar(
+        manager: EntityManager,
+        calendarId: string,
+        tripIds: string[],
+    ): Promise<Set<string>> {
+        if (tripIds.length === 0) {
+            return new Set();
+        }
+        const rows = await manager
+            .createQueryBuilder(TripOperationListModel, 'l')
+            .innerJoin(OperationModel, 'o', 'o.id = l.operationId')
+            .select('DISTINCT l.tripId', 'tripId')
+            .where('o.calendarId = :calendarId', { calendarId })
+            .andWhere('l.tripId IN (:...tripIds)', { tripIds })
+            .getRawMany<{ tripId: string }>();
+        return new Set(rows.map((r) => r.tripId));
+    }
+
     /** その運用に残っている trip_operation_lists と目撃の数 */
     async countUsage(
         manager: EntityManager,
@@ -77,7 +96,9 @@ export class OperationCommand {
 
     /**
      * 親の定期の運用を、同じ番号で臨時へ写す。親の行は変えない。
-     * trip_operation_lists は、列車の calendar_id が親のものだけを写す（運休日つきへ移した列車は除く）。
+     * trip_operation_lists は、列車の calendar_id が親のものに加えて、親の運休日つきのうち
+     * この臨時が運休させていないもの（ほかの臨時が置き換えた列車。この臨時の日も走る）を写す。
+     * この臨時自身が置き換えた列車（その運休日つきの元に、この臨時が入っているもの）は除く。
      * 2 回に分けて書く: まず next を NULL にして作り、古い id → 新しい id の対応でつなぎ直す。
      * 写さなかった行を指す next は NULL のままにする
      */
@@ -116,7 +137,23 @@ export class OperationCommand {
             .where('l.operationId IN (:...opIds)', {
                 opIds: parentOps.map((o) => o.id),
             })
-            .andWhere('t.calendarId = :from', { from: input.fromCalendarId })
+            .andWhere(
+                new Brackets((qb) => {
+                    qb.where('t.calendarId = :from', {
+                        from: input.fromCalendarId,
+                    }).orWhere(
+                        `(EXISTS (SELECT 1 FROM calendar_parents cp
+                                  WHERE cp.calendar_id = t.calendar_id
+                                    AND cp.parent_calendar_id = :from)
+                          AND EXISTS (SELECT 1 FROM calendar_cancellation_sources cc
+                                      WHERE cc.cancellable_calendar_id = t.calendar_id)
+                          AND NOT EXISTS (SELECT 1 FROM calendar_cancellation_sources cx
+                                          WHERE cx.cancellable_calendar_id = t.calendar_id
+                                            AND cx.special_calendar_id = :to))`,
+                        { from: input.fromCalendarId, to: input.toCalendarId },
+                    );
+                }),
+            )
             .orderBy('l.id', 'ASC')
             .getMany();
         const chunkSize = 500;

@@ -123,6 +123,9 @@ describe('SpecialTimetableV3Service', () => {
                         },
                     ];
                 }),
+                findTripIdsReferencedByCalendar: vi.fn(
+                    async () => new Set<string>(),
+                ),
                 deleteByIds: vi.fn(async () => {
                     calls.push('deleteOperations');
                 }),
@@ -389,6 +392,9 @@ describe('SpecialTimetableV3Service', () => {
             tags: expect.arrayContaining(tags),
         });
         expect(deps.socket.send).toHaveBeenCalledWith({ type: 'timetable' });
+        expect(deps.cdn.invalidate).toHaveBeenCalledTimes(1);
+        expect(deps.shared.invalidate).toHaveBeenCalledTimes(1);
+        expect(deps.socket.send).toHaveBeenCalledTimes(1);
     });
 
     it('addOperations は親と同じ番号なら 422 で、書かず失効もしない', async () => {
@@ -424,6 +430,13 @@ describe('SpecialTimetableV3Service', () => {
         expect(deps.shared.invalidate).toHaveBeenCalledWith({
             tags: expect.arrayContaining(tags),
         });
+        expect(deps.cdn.invalidate).toHaveBeenCalledTimes(1);
+        expect(deps.shared.invalidate).toHaveBeenCalledTimes(1);
+        expect(deps.socket.send).toHaveBeenCalledTimes(1);
+        // 先に snapshot を読み、そのあとで運用の行をロックする
+        expect(deps.loader.load.mock.invocationCallOrder[0]).toBeLessThan(
+            deps.operations.findById.mock.invocationCallOrder[0],
+        );
     });
 
     it('removeOperation は別の臨時の運用・無い運用なら 404', async () => {
@@ -490,6 +503,9 @@ describe('SpecialTimetableV3Service', () => {
                 `calendar:${R1}`,
             ]),
         });
+        expect(deps.cdn.invalidate).toHaveBeenCalledTimes(1);
+        expect(deps.shared.invalidate).toHaveBeenCalledTimes(1);
+        expect(deps.socket.send).toHaveBeenCalledTimes(1);
     });
 
     it('copyOperationsFromParent は append か、運用が既にあれば 422 で写さない', async () => {

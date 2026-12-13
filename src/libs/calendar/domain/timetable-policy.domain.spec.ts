@@ -702,6 +702,109 @@ describe('TimetablePolicy 運用の足す・消す・写す', () => {
         ).toHaveLength(1);
     });
 
+    it('append に足す番号が、同じ日に有効な replace の臨時の番号と重なると拒み、別の日なら通す', () => {
+        const a = withOps('append', ['2027-03-22']);
+        const rep = makeSpecial([a.weekday], ['2027-03-22'], 'replace', '置換');
+        expect(() =>
+            TimetablePolicy.addOperations(
+                s(a.weekday, a.sp, { [rep.id.value]: ['91K'] }, [rep]),
+                { specialId: a.sp.id.value, operationNumbers: ['91K'] },
+            ),
+        ).toThrow('追加と置き換えの臨時で運用番号が重なって');
+        const later = makeSpecial(
+            [a.weekday],
+            ['2027-03-23'],
+            'replace',
+            '置換',
+        );
+        expect(
+            TimetablePolicy.addOperations(
+                s(a.weekday, a.sp, { [later.id.value]: ['91K'] }, [later]),
+                { specialId: a.sp.id.value, operationNumbers: ['91K'] },
+            ).operationsToCreate,
+        ).toHaveLength(1);
+    });
+
+    it('replace に足す番号が、同じ日に有効な append の臨時の番号と重なると拒み、別の日なら通す', () => {
+        const r = withOps('replace', ['2027-03-22']);
+        const app = makeSpecial([r.weekday], ['2027-03-22'], 'append', '追加');
+        expect(() =>
+            TimetablePolicy.addOperations(
+                s(r.weekday, r.sp, { [app.id.value]: ['91K'] }, [app]),
+                { specialId: r.sp.id.value, operationNumbers: ['91K'] },
+            ),
+        ).toThrow('追加と置き換えの臨時で運用番号が重なって');
+        const later = makeSpecial(
+            [r.weekday],
+            ['2027-03-23'],
+            'append',
+            '追加',
+        );
+        expect(
+            TimetablePolicy.addOperations(
+                s(r.weekday, r.sp, { [later.id.value]: ['91K'] }, [later]),
+                { specialId: r.sp.id.value, operationNumbers: ['91K'] },
+            ).operationsToCreate,
+        ).toHaveLength(1);
+    });
+
+    it('update: 運転日を替えて、逆の扱いの臨時と番号が重なる日になるなら拒む', () => {
+        const a = withOps('append', ['2027-03-22']);
+        const rep = makeSpecial([a.weekday], ['2027-03-23'], 'replace', '置換');
+        const snapshot = s(
+            a.weekday,
+            a.sp,
+            { [a.sp.id.value]: ['91K'], [rep.id.value]: ['91K'] },
+            [rep],
+        );
+        expect(() =>
+            TimetablePolicy.updateSpecial(snapshot, a.sp.id.value, {
+                operatingDates: ['2027-03-23'],
+            }),
+        ).toThrow('追加と置き換えの臨時で運用番号が重なって');
+    });
+
+    it('update: 運用が残る置き換えの臨時は親を替えられず、同じ親なら通す', () => {
+        const { weekday, holiday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-22'], 'replace');
+        const snapshot = snap({
+            regulars: [weekday, holiday],
+            specials: [sp],
+            operationNumbers: new Map([[sp.id.value, ['1']]]),
+        });
+        expect(() =>
+            TimetablePolicy.updateSpecial(snapshot, sp.id.value, {
+                parentCalendarIds: [holiday.id.value],
+            }),
+        ).toThrow('親を替えられません');
+        expect(() =>
+            TimetablePolicy.updateSpecial(snapshot, sp.id.value, {
+                parentCalendarIds: [weekday.id.value],
+            }),
+        ).not.toThrow();
+    });
+
+    it('setReplacedTrips: この臨時の運用が割り当てている列車は置き換えられない', () => {
+        const { weekday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-22'], 'replace');
+        const snapshot = snap({
+            regulars: [weekday],
+            specials: [sp],
+            tripCalendarIds: new Map([['t1', weekday.id.value]]),
+        });
+        expect(() =>
+            TimetablePolicy.setReplacedTrips(
+                snapshot,
+                sp.id.value,
+                ['t1'],
+                new Set(['t1']),
+            ),
+        ).toThrow('運用が割り当てられている');
+        expect(
+            TimetablePolicy.setReplacedTrips(snapshot, sp.id.value, ['t1']),
+        ).toBeDefined();
+    });
+
     it('運用の削除: 割り当てか目撃が残れば拒み、なければ id を返す', () => {
         const { weekday, sp } = withOps('append');
         const base = { specialId: sp.id.value, operationId: 'op-1' };

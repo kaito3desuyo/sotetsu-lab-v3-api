@@ -11,6 +11,17 @@ import { OperationCommand } from '../src/libs/operation/infrastructure/commands/
 import { TripCalendarCommand } from '../src/libs/trip/infrastructure/commands/trip-calendar.command.js';
 
 // 手元の DB だけで動かす。書き込みはすべてロールバックするトランザクションの中
+/** 2027-03-01 から数えて、親が有効な日を n 日分返す */
+function activeDates(parent: RegularCalendar, n: number): string[] {
+    const found: string[] = [];
+    for (let i = 0; found.length < n && i < 120; i += 1) {
+        const d = new Date(Date.UTC(2027, 2, 1 + i)).toISOString().slice(0, 10);
+        if (parent.isActiveOn(d)) found.push(d);
+    }
+    if (found.length < n) throw new Error('親が有効な日が足りない');
+    return found;
+}
+
 describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
     const dataSource = new DataSource({ ...DataSourceConfig, logging: false });
     const repository = new CalendarRepository();
@@ -217,25 +228,19 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
             await expect(
                 service.addOperations(created.id, ['91K']),
             ).rejects.toThrow(/重なって/);
-            if (parentOps.length > 0) {
-                await expect(
-                    service.addOperations(created.id, [
-                        parentOps[0].operation_number,
-                    ]),
-                ).rejects.toThrow(/親の定期と同じ/);
-            }
+            expect(parentOps.length).toBeGreaterThan(0);
             await expect(
-                service.removeOperation(
-                    created.id,
-                    parentOps.length > 0
-                        ? (
-                              await queryRunner.query(
-                                  'SELECT id FROM operations WHERE calendar_id = $1 LIMIT 1',
-                                  [holidayId],
-                              )
-                          )[0].id
-                        : '00000000-0000-4000-8000-000000000000',
-                ),
+                service.addOperations(created.id, [
+                    parentOps[0].operation_number,
+                ]),
+            ).rejects.toThrow(/親の定期と同じ/);
+            // 親の定期の運用は、この臨時のものではないので 404
+            const parentOpRows: { id: string }[] = await queryRunner.query(
+                'SELECT id FROM operations WHERE calendar_id = $1 LIMIT 1',
+                [holidayId],
+            );
+            await expect(
+                service.removeOperation(created.id, parentOpRows[0].id),
             ).rejects.toThrow(/運用が見つかりません/);
             await service.removeOperation(created.id, added[0].id);
             const left: { n: string }[] = await queryRunner.query(
@@ -344,16 +349,7 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
             if (!(parent instanceof RegularCalendar)) {
                 throw new Error('親が定期でない');
             }
-            const date = Array.from(
-                { length: 60 },
-                (_, n) => `2027-03-${String(n + 1).padStart(2, '0')}`,
-            )
-                .map((_, n) => {
-                    const d = new Date(Date.UTC(2027, 2, 1 + n));
-                    return d.toISOString().slice(0, 10);
-                })
-                .find((d) => parent.isActiveOn(d));
-            if (!date) throw new Error('親が有効な日が無い');
+            const date = activeDates(parent, 1)[0];
             const created = await service.create({
                 calendarName: 'TEST 写す',
                 parentCalendarIds: [parentId],
@@ -443,6 +439,93 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
             await expect(
                 service.copyOperationsFromParent(created.id),
             ).rejects.toThrow(/既にある/);
+        } finally {
+            await runner.rollbackTransaction();
+            await runner.release();
+        }
+    });
+
+    it('親から写す: ほかの臨時が置き換えた列車は写し、自分が置き換えた列車は写さない（最後にロールバック）', async () => {
+        const runner = dataSource.createQueryRunner();
+        await runner.connect();
+        await runner.startTransaction();
+        try {
+            const { manager } = runner;
+            const service = new SpecialTimetableV3Service(
+                {
+                    transaction: async (cb: (m: typeof manager) => unknown) =>
+                        cb(manager),
+                } as unknown as DataSource,
+                repository,
+                loader,
+                tripCommand,
+                new SpecialTimetableQuery(manager.getRepository(CalendarModel)),
+                { invalidate: async () => undefined } as never,
+                { invalidate: async () => undefined } as never,
+                { send: async () => undefined } as never,
+                new OperationCommand(),
+            );
+            // 運用の割り当てを持つ列車が 2 本以上ある定期
+            const parentRows: { cid: string }[] = await runner.query(
+                `SELECT c.id AS cid
+                 FROM calendars c
+                 JOIN trips t ON t.calendar_id = c.id
+                 JOIN trip_operation_lists l ON l.trip_id = t.id
+                 JOIN operations o ON o.id = l.operation_id AND o.calendar_id = c.id
+                 WHERE c.end_date IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM calendar_parents p WHERE p.calendar_id = c.id)
+                   AND NOT EXISTS (SELECT 1 FROM calendar_special_settings s WHERE s.calendar_id = c.id)
+                   AND NOT EXISTS (SELECT 1 FROM calendar_cancellation_sources x WHERE x.cancellable_calendar_id = c.id)
+                 GROUP BY c.id, c.start_date
+                 HAVING count(DISTINCT t.id) >= 2
+                 ORDER BY c.start_date DESC LIMIT 1`,
+            );
+            const parentId = parentRows[0].cid;
+            const tripRows: { tid: string }[] = await runner.query(
+                `SELECT DISTINCT t.id AS tid
+                 FROM trips t
+                 JOIN trip_operation_lists l ON l.trip_id = t.id
+                 JOIN operations o ON o.id = l.operation_id AND o.calendar_id = $1
+                 WHERE t.calendar_id = $1 ORDER BY t.id LIMIT 2`,
+                [parentId],
+            );
+            const [tripX, tripY] = tripRows.map((r) => r.tid);
+            const parent = await repository.findById(manager, parentId);
+            if (!(parent instanceof RegularCalendar)) {
+                throw new Error('親が定期でない');
+            }
+            const [dateB, dateR] = activeDates(parent, 2);
+
+            // 別の臨時 B が列車 X を置き換える
+            const b = await service.create({
+                calendarName: 'TEST 別の臨時',
+                parentCalendarIds: [parentId],
+                operationMode: 'append',
+                operatingDates: [dateB],
+            });
+            await service.setReplacedTrips(b.id, [tripX]);
+
+            // R は列車 Y を置き換えてから、親の運用を写す
+            const r = await service.create({
+                calendarName: 'TEST 写す先',
+                parentCalendarIds: [parentId],
+                operationMode: 'replace',
+                operatingDates: [dateR],
+            });
+            await service.setReplacedTrips(r.id, [tripY]);
+            await service.copyOperationsFromParent(r.id);
+
+            const countOf = async (tripId: string): Promise<number> => {
+                const rows: { n: string }[] = await runner.query(
+                    `SELECT count(*) AS n FROM trip_operation_lists l
+                     JOIN operations o ON o.id = l.operation_id
+                     WHERE o.calendar_id = $1 AND l.trip_id = $2`,
+                    [r.id, tripId],
+                );
+                return Number(rows[0].n);
+            };
+            expect(await countOf(tripX)).toBeGreaterThan(0);
+            expect(await countOf(tripY)).toBe(0);
         } finally {
             await runner.rollbackTransaction();
             await runner.release();

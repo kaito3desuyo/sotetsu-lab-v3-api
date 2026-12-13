@@ -98,6 +98,11 @@ function fingerprint(c: Calendar): string {
     return JSON.stringify(parts);
 }
 
+function sameSet(a: string[], b: string[]): boolean {
+    const sa = new Set(a);
+    return sa.size === new Set(b).size && b.every((x) => sa.has(x));
+}
+
 function begin(snapshot: TimetableSnapshot): Work {
     const before = new Map<string, string>();
     for (const c of [
@@ -236,6 +241,46 @@ function validate(work: Work, targetSpecialId: string | null): void {
                 }
                 seen.set(n, s.id.value);
             }
+        }
+    }
+}
+
+/**
+ * 追加の臨時と置き換えの臨時が同じ日に有効なとき、運用番号が重なる書き込みを断る
+ * （仕様 2.3 章。validate には入れない: 既存のデータの無関係な編集を止めないため・ADR-0027）。
+ * target の番号を、同じ日に有効な、逆の扱いの臨時の番号と突き合わせる
+ */
+function assertNoCrossModeClash(
+    snapshot: TimetableSnapshot,
+    target: SpecialCalendar,
+    numbers: string[],
+): void {
+    const mode = target.props.operationMode;
+    if (mode === 'none' || numbers.length === 0) return;
+    const mine = new Set(numbers);
+    const dates = new Set(target.props.operatingDates);
+    for (const other of snapshot.specials) {
+        if (other.id.value === target.id.value) continue;
+        if (
+            other.props.operationMode === 'none' ||
+            other.props.operationMode === mode
+        ) {
+            continue;
+        }
+        const date = other.props.operatingDates.find((d) => dates.has(d));
+        if (date === undefined) continue;
+        const clash = (
+            snapshot.operationNumbers.get(other.id.value) ?? []
+        ).find((n) => mine.has(n));
+        if (clash !== undefined) {
+            throw new UseCaseError(
+                '同じ日に有効な、追加と置き換えの臨時で運用番号が重なっています',
+                {
+                    calendarIds: [target.id.value, other.id.value],
+                    date,
+                    operationNumber: clash,
+                },
+            );
         }
     }
 }
@@ -425,6 +470,17 @@ export class TimetablePolicy {
                 },
             );
         }
+        if (
+            patch.parentCalendarIds !== undefined &&
+            special.props.operationMode === 'replace' &&
+            (snapshot.operationNumbers.get(id) ?? []).length > 0 &&
+            !sameSet(patch.parentCalendarIds, special.props.parentIds)
+        ) {
+            throw new UseCaseError(
+                '運用が残っている置き換えの臨時は、親を替えられません。先に運用を消してください',
+                { calendarId: id, parentCalendarIds: patch.parentCalendarIds },
+            );
+        }
         // 追加の臨時の運用番号が、新しい親の運用番号と同じになる付け替えは拒む
         // （親の運用番号は snapshot.operationNumbers に親の id で入っている）
         const ownNumbers = snapshot.operationNumbers.get(id) ?? [];
@@ -454,6 +510,10 @@ export class TimetablePolicy {
                 findRegular(snapshot, pid),
             ),
         });
+        // 運転日を替えたら、新しい日に有効な逆の扱いの臨時と運用番号が重ならないかを見る
+        if (patch.operatingDates !== undefined) {
+            assertNoCrossModeClash(snapshot, special, ownNumbers);
+        }
         return finalize(work, { targetSpecialId: id });
     }
 
@@ -482,11 +542,19 @@ export class TimetablePolicy {
         snapshot: TimetableSnapshot,
         specialId: string,
         tripIds: string[],
+        /** この臨時自身の運用が trip_operation_lists で指している列車（渡した列車のうち） */
+        ownOperationTripIds: ReadonlySet<string> = new Set(),
     ): TimetableChanges {
         const work = begin(snapshot);
         const special = findSpecial(work, specialId);
         const wanted = new Set(tripIds);
         for (const tripId of wanted) {
+            if (ownOperationTripIds.has(tripId)) {
+                throw new UseCaseError(
+                    'この臨時の運用が割り当てられている列車は、置き換えの対象にできません。先に運用の割り当てを外してください',
+                    { tripId, specialId },
+                );
+            }
             if (!snapshot.tripCalendarIds.has(tripId)) {
                 throw new UseCaseError('列車が見つかりません', { tripId });
             }
@@ -577,6 +645,7 @@ export class TimetablePolicy {
                 }
             }
         }
+        assertNoCrossModeClash(snapshot, sp, [...seen]);
         // 足したあとの番号で、append どうしの重なりも見る
         const merged = new Map(snapshot.operationNumbers);
         merged.set(input.specialId, [...seen]);
