@@ -7,6 +7,7 @@ import { CacheControlModule } from '../../../core/modules/cache-control/cache-co
 import { RBACGuard } from '../../../core/modules/rbac/rbac.guard.js';
 import { configureExpress } from '../../../core/configs/express-settings.js';
 import { validationPipeOptions } from '../../../core/configs/validator-options.js';
+import { SpecialTimetableV3Service } from '../usecase/special-timetable.v3.service.js';
 import { CalendarV3Service } from '../usecase/calendar.v3.service.js';
 import { CalendarV3Controller } from './calendar.v3.controller.js';
 
@@ -26,7 +27,10 @@ describe('CalendarV3Controller（日付の検証）', () => {
         const moduleRef = await Test.createTestingModule({
             imports: [CacheControlModule],
             controllers: [CalendarV3Controller],
-            providers: [{ provide: CalendarV3Service, useValue: service }],
+            providers: [
+                { provide: CalendarV3Service, useValue: service },
+                { provide: SpecialTimetableV3Service, useValue: {} },
+            ],
         })
             .overrideGuard(AuthGuard)
             .useValue({ canActivate: () => true })

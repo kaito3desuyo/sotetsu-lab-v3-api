@@ -53,6 +53,23 @@ export class CalendarQuery {
         return CalendarDtoBuilder.buildFromModel(model);
     }
 
+    /** 1 件のカレンダーの種類。臨時の設定があれば special、親だけなら cancellable */
+    async findKindById(params: { id: string }): Promise<CalendarKind> {
+        const { id } = params;
+        const setting = await this.calendarSpecialSettingRepository
+            .createQueryBuilder('setting')
+            .where('setting.calendar_id = :id', { id })
+            .getCount();
+        const parentCount = await this.calendarParentRepository
+            .createQueryBuilder('parent')
+            .where('parent.calendar_id = :id', { id })
+            .getCount();
+        return resolveCalendarKind({
+            hasSpecialSetting: setting > 0,
+            parentCount,
+        });
+    }
+
     async findManyByServiceName(params: {
         serviceName?: string;
     }): Promise<CalendarDetailsDto[]> {

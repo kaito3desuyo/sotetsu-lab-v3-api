@@ -10,8 +10,9 @@ import { RBACGuard } from '../../../core/modules/rbac/rbac.guard.js';
 import { Role } from '../../../core/modules/rbac/role.enum.js';
 import { configureExpress } from '../../../core/configs/express-settings.js';
 import { validationPipeOptions } from '../../../core/configs/validator-options.js';
+import { CalendarV3Service } from '../usecase/calendar.v3.service.js';
 import { SpecialTimetableV3Service } from '../usecase/special-timetable.v3.service.js';
-import { SpecialTimetableV3Controller } from './special-timetable.v3.controller.js';
+import { CalendarV3Controller } from './calendar.v3.controller.js';
 
 vi.mock('../../../core/modules/auth/auth.guard.js', () => ({
     AuthGuard: class {},
@@ -26,8 +27,12 @@ const valid = {
     operatingDates: ['2027-03-20'],
 };
 
-describe('SpecialTimetableV3Controller', () => {
+describe('CalendarV3Controller（臨時ダイヤの口）', () => {
     let app: NestExpressApplication;
+    const calendarService = {
+        findMany: vi.fn(),
+        findOne: vi.fn(),
+    };
     const service = {
         findMany: vi.fn(),
         findOneById: vi.fn(),
@@ -43,8 +48,9 @@ describe('SpecialTimetableV3Controller', () => {
     beforeAll(async () => {
         const moduleRef = await Test.createTestingModule({
             imports: [CacheControlModule],
-            controllers: [SpecialTimetableV3Controller],
+            controllers: [CalendarV3Controller],
             providers: [
+                { provide: CalendarV3Service, useValue: calendarService },
                 { provide: SpecialTimetableV3Service, useValue: service },
             ],
         })
@@ -66,6 +72,8 @@ describe('SpecialTimetableV3Controller', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         service.findMany.mockResolvedValue([]);
+        calendarService.findMany.mockResolvedValue([]);
+        calendarService.findOne.mockResolvedValue({ id: ID });
         service.findOneById.mockResolvedValue({ id: ID });
         service.create.mockResolvedValue({ id: ID });
         service.update.mockResolvedValue({ id: ID });
@@ -90,38 +98,54 @@ describe('SpecialTimetableV3Controller', () => {
             'postCopyFromParent',
         ] as const) {
             expect(
-                reflector.get(
-                    RBAC_KEY,
-                    SpecialTimetableV3Controller.prototype[m],
-                ),
+                reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
             ).toEqual([Role.EDITOR, Role.MANAGER]);
         }
     });
 
-    it('GET / は一覧、GET /:id は 1 件（取り違えない）', async () => {
+    it('GET /?kind=special は臨時の一覧、kind なしは今までの一覧', async () => {
         const list = await request(app.getHttpServer()).get(
-            `/?parentCalendarId=${PARENT}`,
+            `/?kind=special&parentCalendarId=${PARENT}`,
         );
         expect(list.status).toBe(200);
         expect(service.findMany).toHaveBeenCalledWith({
             parentCalendarId: PARENT,
         });
-        expect(service.findOneById).not.toHaveBeenCalled();
+        expect(calendarService.findMany).not.toHaveBeenCalled();
 
-        const one = await request(app.getHttpServer()).get(`/${ID}`);
-        expect(one.status).toBe(200);
-        expect(service.findOneById).toHaveBeenCalledWith(ID);
-        expect(one.body).toEqual({ id: ID });
+        const plain = await request(app.getHttpServer()).get('/?serviceName=x');
+        expect(plain.status).toBe(200);
+        expect(service.findMany).toHaveBeenCalledTimes(1);
+        expect(calendarService.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({ serviceName: 'x' }),
+        );
     });
 
-    it('GET /:id は uuid でなければ 422、parentCalendarId も', async () => {
+    it('GET /?kind は special 以外・parentCalendarId は uuid でなければ 422', async () => {
+        for (const q of ['kind=regular', 'kind=special&parentCalendarId=x']) {
+            expect(
+                (await request(app.getHttpServer()).get(`/?${q}`)).status,
+            ).toBe(status);
+        }
+    });
+
+    it('GET /:id は calendar の 1 件（/active より後ろで取り違えない）', async () => {
+        const one = await request(app.getHttpServer()).get(`/${ID}`);
+        expect(one.status).toBe(200);
+        expect(calendarService.findOne).toHaveBeenCalledWith(
+            expect.objectContaining({ id: ID }),
+        );
+        expect(one.body).toEqual({ id: ID });
         expect((await request(app.getHttpServer()).get('/abc')).status).toBe(
             status,
         );
-        expect(
-            (await request(app.getHttpServer()).get('/?parentCalendarId=x'))
-                .status,
-        ).toBe(status);
+    });
+
+    it('POST は kind=special を受ける', async () => {
+        const res = await request(app.getHttpServer())
+            .post('/')
+            .send({ ...valid, kind: 'special' });
+        expect(res.status).toBe(201);
     });
 
     it('POST は 201 で service.create に渡す', async () => {
@@ -133,6 +157,7 @@ describe('SpecialTimetableV3Controller', () => {
     });
 
     it.each([
+        ['kind が special でない', { ...valid, kind: 'regular' }],
         ['parentCalendarIds が空', { ...valid, parentCalendarIds: [] }],
         [
             'parentCalendarIds が uuid でない',

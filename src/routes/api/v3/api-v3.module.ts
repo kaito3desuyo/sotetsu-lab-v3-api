@@ -4,7 +4,6 @@ import { FeatureFlagV3Module } from '../../../core/modules/feature-flag/feature-
 import { AgencyV3Module } from '../../../libs/agency/agency.v3.module.js';
 import { CalendarDateV3Module } from '../../../libs/calendar/calendar-date.v3.module.js';
 import { CalendarV3Module } from '../../../libs/calendar/calendar.v3.module.js';
-import { SpecialTimetableV3Module } from '../../../libs/calendar/special-timetable.v3.module.js';
 import { FormationV3Module } from '../../../libs/formation/formation.v3.module.js';
 import { OperationSightingV3Module } from '../../../libs/operation-sighting/operation-sighting.v3.module.js';
 import { OperationV3Module } from '../../../libs/operation/operation.v3.module.js';
@@ -57,10 +56,6 @@ const routes: Routes = [
                 module: ServiceV3Module,
             },
             {
-                path: '/special-timetables',
-                module: SpecialTimetableV3Module,
-            },
-            {
                 path: '/stations',
                 module: StationV3Module,
             },
@@ -96,7 +91,6 @@ const routes: Routes = [
         OperationSightingV3Module,
         RouteV3Module,
         ServiceV3Module,
-        SpecialTimetableV3Module,
         StationV3Module,
         TripBlockV3Module,
         TripClassV3Module,

@@ -1,11 +1,33 @@
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { CdnInvalidationModule } from '../../core/modules/cdn-invalidation/cdn-invalidation.module.js';
+import { SharedCacheModule } from '../../core/modules/shared-cache/shared-cache.module.js';
+import { SocketSignalModule } from '../../core/modules/socket-signal/socket-signal.module.js';
+import { OperationLibsModule } from '../operation/operation.libs.module.js';
+import { TripLibsModule } from '../trip/trip.libs.module.js';
 import { CalendarLibsModule } from './calendar.libs.module.js';
+import { CalendarModel } from './infrastructure/models/calendar.model.js';
+import { SpecialTimetableQuery } from './infrastructure/queries/special-timetable.query.js';
 import { CalendarV3Controller } from './presentation/calendar.v3.controller.js';
 import { CalendarV3Service } from './usecase/calendar.v3.service.js';
+import { SpecialTimetableV3Service } from './usecase/special-timetable.v3.service.js';
 
+/** 臨時ダイヤの口も、集約の根であるカレンダーの下（/v3/calendars）に置く（ADR-0027） */
 @Module({
-    imports: [CalendarLibsModule],
+    imports: [
+        CalendarLibsModule,
+        TripLibsModule,
+        OperationLibsModule,
+        TypeOrmModule.forFeature([CalendarModel]),
+        CdnInvalidationModule,
+        SharedCacheModule,
+        SocketSignalModule,
+    ],
     controllers: [CalendarV3Controller],
-    providers: [CalendarV3Service],
+    providers: [
+        CalendarV3Service,
+        SpecialTimetableV3Service,
+        SpecialTimetableQuery,
+    ],
 })
 export class CalendarV3Module {}
