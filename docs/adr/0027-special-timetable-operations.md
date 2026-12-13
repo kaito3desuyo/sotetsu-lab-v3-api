@@ -21,16 +21,17 @@
     - `POST /v3/special-timetables/:id/operations`（body `{ operationNumbers: string[] }`、1〜50 個）は運用を足し、足した運用を返す（201）。
     - `DELETE /v3/special-timetables/:id/operations/:operationId`（204）。運用が見つからない、またはその臨時の運用でないときは 404 を返す。
     - `POST /v3/special-timetables/:id/operations/copy-from-parent`（201）は replace のときだけ使える。
-2. **書き込みは `SpecialTimetableV3Service` の既存の流れに載せる。** advisory lock、関わる定期の行のロック、読み込み、`TimetablePolicy`、保存、コミットの順にする。コミットのあとに、`calendar:<臨時>` と親を CDN と共有キャッシュから捨て、socket に知らせる。
+2. **書き込みは `SpecialTimetableV3Service` の既存の流れに載せる。** advisory lock、関わる定期の行のロックと読み込み、`TimetablePolicy`、保存、コミットの順にする。`removeOperation` は、定期の行を先に読み込んでから運用の行をロックする（ロックの順を、トリップブロックの保存と食い違わせないため）。コミットのあとに、`calendar:<臨時>` と親を CDN と共有キャッシュから捨て、socket に知らせる。
 3. **断る条件は `TimetablePolicy` に足す。** どれも 422 で、`UseCaseError` を使う。
-    - `addOperations` は、次のどれかなら断る。`operationMode === 'none'` の臨時に足す。同じ臨時の中で運用番号が重なる。append の運用番号が親の定期の運用番号と同じ。append どうしで同じ日に同じ運用番号を持つ。最後の append どうしの重なりは、これまでも `TimetablePolicy` が断っていた。運用を足すときにも同じ検査を通す。
+    - `addOperations` は、次のどれかなら断る。`operationMode === 'none'` の臨時に足す。同じ臨時の中で運用番号が重なる。append の運用番号が親の定期の運用番号と同じ。append どうしで同じ日に同じ運用番号を持つ。最後の append どうしの重なりは、これまでも `TimetablePolicy` が断っていた。運用を足すときにも同じ検査を通す。さらに、同じ日に有効な、逆の扱いの臨時（append に足すなら replace、replace に足すなら append）の運用番号と重なるときも断る。
     - `removeOperation`（`trip_operation_lists` か目撃が残っている運用は消せない）。
     - `copyParentOperations`（replace でない臨時、またはすでに運用を持つ臨時には写せない）。写し直しはしないので、消してから写す。
-    - `updateSpecial`（臨時が運用を持つ間は、`operationMode` を別の値に替えられない。同じ値への更新は通す）。append の臨時の親を替えるときも、運用番号が新しい親の運用番号と同じなら断る。
-4. **append の運用番号の検査は `addOperations` だけに置く。** `validate` には入れない。すでにこの決まりを破っているデータがあっても、無関係な編集が止まらないようにするためである。この検査のために、`snapshot.operationNumbers` に親の定期の id も入れる。loader が、親の運用番号を読み込む。
+    - `updateSpecial`（臨時が運用を持つ間は、`operationMode` を別の値に替えられない。同じ値への更新は通す）。append の臨時の親を替えるときも、運用番号が新しい親の運用番号と同じなら断る。置き換えの臨時が運用を持つ間は、親を替えられない（写した運用が古い親の列車を指すため）。運転日を替えるときも、新しい日に有効な逆の扱いの臨時と番号が重なるなら断る。
+    - `setReplacedTrips` は、その臨時自身の運用が `trip_operation_lists` で指している列車を置き換えの対象にできない。
+4. **append の運用番号と、追加・置き換えの重なりの検査は、`addOperations` と `updateSpecial`（親の付け替え・運転日の変更）に置く。** `validate` には入れない。すでにこの決まりを破っているデータがあっても、無関係な編集が止まらないようにするためである。この検査のために、`snapshot.operationNumbers` に親の定期の id も入れる。loader が、親の運用番号を読み込む。
 5. **`removeOperation` は、運用がその臨時のものかを service で確かめる。** snapshot は運用番号しか持たないので、`TimetablePolicy` では確かめられない。運用の行は `pessimistic_write` でロックしてから、`trip_operation_lists` と目撃の件数を数える。
 6. **親から写す（replace）は、親の運用をすべて同じ番号で臨時に作る。** 100 も含めて、親の運用をそのまま写す。
-    - 親の運用の `trip_operation_lists` のうち、列車の `calendar_id` が親の定期のものだけを写す。運休日つきへ移した列車は写さない。
+    - 親の運用の `trip_operation_lists` のうち、列車の `calendar_id` が親の定期のものと、親の運休日つきのうちこの臨時が運休させていないもの（`calendar_cancellation_sources` にこの臨時が入っていないもの）を写す。ほかの臨時が置き換えた列車は、この臨時の日も走るためである。この臨時自身が置き換えた列車だけを写さない。
     - 臨時自身の列車への割り当ては作らない。それは client の編集画面で入れる。
     - `next_trip_operation_list_id` は、写した行どうしでつなぎ直す。写さなかった行を指す `next` は NULL のままにする。親の行は 1 行も変えない。
 7. **写し方は `OperationCommand.copyFromParent` が持つ。**
@@ -52,5 +53,7 @@
 - `TimetablePolicy` の spec に、断る場合と通る場合の両方を書いた。append の運用番号が親と同じなら 422、別の日の append とだけ重なるなら通る。
 - service と controller の spec で、RBAC、201、422、404 を確かめた。
 - `test/special-timetable.e2e-spec.ts` は、手元の DB（localhost:54322）で、ロールバックするトランザクションの中で流す。
-    - 運用の追加、重なりと親の番号での 422、他の臨時の運用での 404、削除。
-    - 写した運用の数が親と同じになること。運休日つきへ移した列車を写さないこと。写した行の `next` が、写した行だけを指すこと。親の行が変わらないこと。2 度目の写しが 422 になること。
+    - 運用の追加、重なりと親の番号での 422、親の定期の運用を指定したときの 404、削除。
+    - 写した運用の数が親と同じになること。運休日つきへ移した列車を写さないこと。写した行の `next` が、写した行だけを指すこと。親の行が変わらないこと。2 度目の写しが 422 になること。別の臨時が置き換えた列車は写り、自分が置き換えた列車は写らないこと。
+- `TimetablePolicy` の spec に、追加と置き換えの番号の重なり（両方向と、別の日なら通る場合）、置き換えの臨時の親の付け替え、自分の運用が指す列車の置き換えを書いた。
+- 親から写した行を持つ定期の列車のまとまりを保存できること（次の運用の検査を、運用が属するダイヤで突き合わせる）は、trip-block の service spec で確かめた。
