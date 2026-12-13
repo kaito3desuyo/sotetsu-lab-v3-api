@@ -374,6 +374,45 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
             );
             expect(Number(linked[0].n)).toBeGreaterThan(0);
 
+            // 写した行は、親の行の駅・時刻の列をそのまま持つ。
+            // 置き換えた列車の行を指していた親の行の写しは、next が NULL
+            const pairs: {
+                s1: string | null;
+                e1: string | null;
+                st1: string | null;
+                et1: string | null;
+                s2: string | null;
+                e2: string | null;
+                st2: string | null;
+                et2: string | null;
+                parent_next_trip: string | null;
+                next2: string | null;
+            }[] = await runner.query(
+                `SELECT p.start_station_id AS s1, p.end_station_id AS e1,
+                        p.start_time_id AS st1, p.end_time_id AS et1,
+                        c.start_station_id AS s2, c.end_station_id AS e2,
+                        c.start_time_id AS st2, c.end_time_id AS et2,
+                        pn.trip_id AS parent_next_trip, c.next_trip_operation_list_id AS next2
+                 FROM trip_operation_lists p
+                 JOIN operations po ON po.id = p.operation_id AND po.calendar_id = $1
+                 JOIN operations co ON co.calendar_id = $2 AND co.operation_number = po.operation_number
+                 JOIN trip_operation_lists c ON c.operation_id = co.id AND c.trip_id = p.trip_id
+                 LEFT JOIN trip_operation_lists pn ON pn.id = p.next_trip_operation_list_id`,
+                [parentId, created.id],
+            );
+            expect(pairs.length).toBeGreaterThan(0);
+            for (const r of pairs) {
+                expect([r.s2, r.e2, r.st2, r.et2]).toEqual([
+                    r.s1,
+                    r.e1,
+                    r.st1,
+                    r.et1,
+                ]);
+                if (r.parent_next_trip === replacedTripId) {
+                    expect(r.next2).toBeNull();
+                }
+            }
+
             // 親の行は変わっていない
             expect(await snapshotParent()).toBe(parentBefore);
 

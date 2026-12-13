@@ -1,8 +1,9 @@
 import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { EntityManager } from 'typeorm';
-import { TripModel } from '../../../trip/infrastructure/models/trip.model.js';
 import { OperationSightingModel } from '../../../operation-sighting/infrastructure/models/operation-sighting.model.js';
 import { TripOperationListModel } from '../../../trip/infrastructure/models/trip-operation-list.model.js';
+import { TripModel } from '../../../trip/infrastructure/models/trip.model.js';
 import { OperationModel } from '../models/operation.model.js';
 
 /**
@@ -93,21 +94,21 @@ export class OperationCommand {
         if (parentOps.length === 0) {
             return [];
         }
-        const opInsert = await manager
+        // id は先に振る（RETURNING の並びに頼らず、古い id → 新しい id の対応を作るため）
+        const opIdMap = new Map(parentOps.map((o) => [o.id, randomUUID()]));
+        const newOpIds = [...opIdMap.values()];
+        await manager
             .createQueryBuilder()
             .insert()
             .into(OperationModel)
             .values(
                 parentOps.map((o) => ({
+                    id: opIdMap.get(o.id),
                     calendarId: input.toCalendarId,
                     operationNumber: o.operationNumber,
                 })),
             )
             .execute();
-        const newOpIds = opInsert.identifiers.map((i) => i.id as string);
-        const opIdMap = new Map(
-            parentOps.map((o, i) => [o.id, newOpIds[i]] as const),
-        );
 
         const rows = await manager
             .createQueryBuilder(TripOperationListModel, 'l')
@@ -118,42 +119,48 @@ export class OperationCommand {
             .andWhere('t.calendarId = :from', { from: input.fromCalendarId })
             .orderBy('l.id', 'ASC')
             .getMany();
-        if (rows.length > 0) {
-            const chunkSize = 500;
-            const idMap = new Map<string, string>();
-            for (let i = 0; i < rows.length; i += chunkSize) {
-                const chunk = rows.slice(i, i + chunkSize);
-                const result = await manager
-                    .createQueryBuilder()
-                    .insert()
-                    .into(TripOperationListModel)
-                    .values(
-                        chunk.map((r) => ({
-                            tripId: r.tripId,
-                            operationId: opIdMap.get(r.operationId),
-                            startStationId: r.startStationId,
-                            endStationId: r.endStationId,
-                            startTimeId: r.startTimeId,
-                            endTimeId: r.endTimeId,
-                            nextTripOperationListId: null,
-                        })),
-                    )
-                    .execute();
-                chunk.forEach((r, n) =>
-                    idMap.set(r.id, result.identifiers[n].id as string),
-                );
-            }
-            for (const r of rows) {
-                const next = r.nextTripOperationListId;
-                const newNext = next ? idMap.get(next) : undefined;
-                if (newNext === undefined) continue;
-                await manager
-                    .createQueryBuilder()
-                    .update(TripOperationListModel)
-                    .set({ nextTripOperationListId: newNext })
-                    .where('id = :id', { id: idMap.get(r.id) })
-                    .execute();
-            }
+        const chunkSize = 500;
+        const idMap = new Map(rows.map((r) => [r.id, randomUUID()]));
+        for (let i = 0; i < rows.length; i += chunkSize) {
+            await manager
+                .createQueryBuilder()
+                .insert()
+                .into(TripOperationListModel)
+                .values(
+                    rows.slice(i, i + chunkSize).map((r) => ({
+                        id: idMap.get(r.id),
+                        tripId: r.tripId,
+                        operationId: opIdMap.get(r.operationId),
+                        startStationId: r.startStationId,
+                        endStationId: r.endStationId,
+                        startTimeId: r.startTimeId,
+                        endTimeId: r.endTimeId,
+                        nextTripOperationListId: null,
+                    })),
+                )
+                .execute();
+        }
+        // 写した行を指す next だけ、まとめてつなぎ直す（写さなかった行を指す next は NULL のまま）。
+        // 行ごとの UPDATE だと往復が行数分になり、書き込みのロックを持つ間が長くなる
+        const links = rows.flatMap((r) => {
+            const next = r.nextTripOperationListId
+                ? idMap.get(r.nextTripOperationListId)
+                : undefined;
+            const id = idMap.get(r.id);
+            return next !== undefined && id !== undefined ? [{ id, next }] : [];
+        });
+        for (let i = 0; i < links.length; i += chunkSize) {
+            const chunk = links.slice(i, i + chunkSize);
+            const values = chunk
+                .map((_, n) => `($${n * 2 + 1}::uuid, $${n * 2 + 2}::uuid)`)
+                .join(', ');
+            await manager.query(
+                `UPDATE trip_operation_lists AS l
+                 SET next_trip_operation_list_id = v.next_id
+                 FROM (VALUES ${values}) AS v(id, next_id)
+                 WHERE l.id = v.id`,
+                chunk.flatMap((c) => [c.id, c.next]),
+            );
         }
         return manager
             .createQueryBuilder(OperationModel, 'o')
