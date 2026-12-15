@@ -275,7 +275,6 @@ describe('SpecialTimetableV3Service', () => {
         deps.repository.findById.mockResolvedValue(special);
         deps.repository.countUsage.mockResolvedValue({
             tripCount: 1,
-            operationCount: 0,
         });
 
         await expect(
@@ -297,7 +296,6 @@ describe('SpecialTimetableV3Service', () => {
         deps.repository.findById.mockResolvedValue(special);
         deps.repository.countUsage.mockResolvedValue({
             tripCount: 0,
-            operationCount: 0,
         });
 
         await service.deleteOneById(special.id.value);
@@ -343,7 +341,6 @@ describe('SpecialTimetableV3Service', () => {
         deps.repository.findById.mockResolvedValue(special);
         deps.repository.countUsage.mockResolvedValue({
             tripCount: 0,
-            operationCount: 2,
         });
         deps.operations.countSightingsByOperationIds.mockResolvedValue(1);
 
@@ -375,7 +372,6 @@ describe('SpecialTimetableV3Service', () => {
         deps.repository.findById.mockResolvedValue(special);
         deps.repository.countUsage.mockResolvedValue({
             tripCount: 0,
-            operationCount: 0,
         });
 
         await expect(

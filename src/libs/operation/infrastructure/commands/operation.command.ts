@@ -113,6 +113,8 @@ export class OperationCommand {
                     .getQuery()}`,
                 { operationIds },
             )
+            // 消す行どうしの next は触らない（消す行の外から指しているものだけ NULL にする）
+            .andWhere('operation_id NOT IN (:...operationIds)')
             .execute();
     }
 

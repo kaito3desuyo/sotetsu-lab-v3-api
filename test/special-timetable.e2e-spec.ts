@@ -605,8 +605,32 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
             // 消せる: 運用も写した行も消え、親の行は元のまま
             const first = await make('TEST 消す');
             expect(await totalLists()).toBeGreaterThan(listsBefore);
+            // 親の行が写した行を指している状態を作る（防御の NULL 化が効くことを確かめる）
+            const strayRows: { a: string; b: string }[] = await runner.query(
+                `SELECT a.id AS a, b.id AS b
+                     FROM trip_operation_lists a
+                     JOIN operations ao ON ao.id = a.operation_id AND ao.calendar_id = $1
+                     CROSS JOIN trip_operation_lists b
+                     JOIN operations bo ON bo.id = b.operation_id AND bo.calendar_id = $2
+                     WHERE a.next_trip_operation_list_id IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM trip_operation_lists x
+                                       WHERE x.next_trip_operation_list_id = b.id)
+                     ORDER BY a.id, b.id LIMIT 1`,
+                [parentId, first],
+            );
+            expect(strayRows).toHaveLength(1);
+            await runner.query(
+                'UPDATE trip_operation_lists SET next_trip_operation_list_id = $1 WHERE id = $2',
+                [strayRows[0].b, strayRows[0].a],
+            );
             await service.deleteOneById(first);
             expect(await totalLists()).toBe(listsBefore);
+            const nulled: { next_trip_operation_list_id: string | null }[] =
+                await runner.query(
+                    'SELECT next_trip_operation_list_id FROM trip_operation_lists WHERE id = $1',
+                    [strayRows[0].a],
+                );
+            expect(nulled[0].next_trip_operation_list_id).toBeNull();
             expect(await parentSnapshot()).toBe(parentBefore);
             const ops: { n: string }[] = await runner.query(
                 'SELECT count(*) AS n FROM operations WHERE calendar_id = $1',
