@@ -1,14 +1,33 @@
 import { Injectable } from '@nestjs/common';
 import { parseFieldsOnly } from '../../../core/utils/selection/parse-selection.js';
 import { serializeSelection } from '../../../core/utils/selection/serialize-selection.js';
+import type { CalendarKind } from '../domain/calendar-kind.js';
+import { SpecialTimetableQuery } from '../infrastructure/queries/special-timetable.query.js';
 import { CalendarQuery } from '../infrastructure/queries/calendar.query.js';
 import { CALENDAR_SELECTION_TREE } from './calendar-selection.js';
 import { ActiveCalendarDto } from './dtos/active-calendar.dto.js';
 import { CalendarDetailsDto } from './dtos/calendar-details.dto.js';
+import type { SpecialTimetableDetailsDto } from './dtos/special-timetable-details.dto.js';
+
+/** `GET /:id` の応答。種類（kind）を足し、臨時なら臨時ダイヤの詳細も足す（足すだけで、既存の項目は変えない） */
+export type CalendarWithKindDto = CalendarDetailsDto & {
+    kind: CalendarKind;
+} & Partial<
+        Pick<
+            SpecialTimetableDetailsDto,
+            | 'parentCalendarIds'
+            | 'operationMode'
+            | 'operatingDates'
+            | 'replacedTripIds'
+        >
+    >;
 
 @Injectable()
 export class CalendarV3Service {
-    constructor(private readonly calendarQuery: CalendarQuery) {}
+    constructor(
+        private readonly calendarQuery: CalendarQuery,
+        private readonly specialTimetableQuery: SpecialTimetableQuery,
+    ) {}
 
     /** `fields` があれば選んだ列だけを返す（docs/adr/0010-v3-include-and-fields.md） */
     async findMany(params: {
@@ -34,15 +53,35 @@ export class CalendarV3Service {
         id: string;
         include?: unknown;
         fields?: unknown;
-    }): Promise<CalendarDetailsDto | Record<string, unknown> | null> {
+    }): Promise<CalendarWithKindDto | Record<string, unknown> | null> {
         const { id, include, fields } = params;
         const selection = parseFieldsOnly(
             { include, fields },
             CALENDAR_SELECTION_TREE,
         );
         const result = await this.calendarQuery.findOneById({ id });
-        if (!selection || !result) return result;
-        return serializeSelection(result, CALENDAR_SELECTION_TREE, selection);
+        if (!result) return null;
+        // fields で列を選んだときは、選んだ列だけを返す（kind も臨時の詳細も足さない）
+        if (selection) {
+            return serializeSelection(
+                result,
+                CALENDAR_SELECTION_TREE,
+                selection,
+            );
+        }
+        const special = await this.specialTimetableQuery.findOneById(id);
+        if (special) {
+            return {
+                ...result,
+                kind: 'special',
+                parentCalendarIds: special.parentCalendarIds,
+                operationMode: special.operationMode,
+                operatingDates: special.operatingDates,
+                replacedTripIds: special.replacedTripIds,
+            };
+        }
+        const kind = await this.calendarQuery.findKindById({ id });
+        return { ...result, kind };
     }
 
     async findOneBySpecificDate(params: {

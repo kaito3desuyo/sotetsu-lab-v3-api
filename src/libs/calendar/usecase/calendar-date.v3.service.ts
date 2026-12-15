@@ -69,7 +69,7 @@ export class CalendarDateV3Service {
 
     /**
      * 定期の運行日例外を足す。TimetablePolicy を通すので、子の運休日つきの calendar_dates にも写る。
-     * 臨時・運休日つきの運転日は臨時ダイヤの口（/v3/special-timetables）で書く。
+     * 臨時・運休日つきの運転日は臨時ダイヤの口（/v3/calendars）で書く。
      */
     async create(params: {
         calendarId: string;

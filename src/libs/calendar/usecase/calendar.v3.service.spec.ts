@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { CalendarQuery } from '../infrastructure/queries/calendar.query.js';
+import type { SpecialTimetableQuery } from '../infrastructure/queries/special-timetable.query.js';
 import { CalendarV3Service } from './calendar.v3.service.js';
 
 const calendar = {
@@ -16,14 +17,59 @@ describe('CalendarV3Service - fields', () => {
         findOneById: vi.fn(),
         findOneBySpecificDate: vi.fn(),
         findManyActiveBySpecificDate: vi.fn(),
+        findKindById: vi.fn(),
     };
-    const service = new CalendarV3Service(query as unknown as CalendarQuery);
+    const special = { findOneById: vi.fn() };
+    const service = new CalendarV3Service(
+        query as unknown as CalendarQuery,
+        special as unknown as SpecialTimetableQuery,
+    );
 
     beforeEach(() => {
         vi.clearAllMocks();
         query.findManyByServiceName.mockResolvedValue([calendar]);
         query.findOneById.mockResolvedValue(calendar);
         query.findOneBySpecificDate.mockResolvedValue(calendar);
+        query.findKindById.mockResolvedValue('regular');
+        special.findOneById.mockResolvedValue(null);
+    });
+
+    it('1 件: 臨時でなければ kind を足すだけ（既存の項目はそのまま）', async () => {
+        const result = await service.findOne({ id: 'c1' });
+        expect(result).toEqual({ ...calendar, kind: 'regular' });
+    });
+
+    it('1 件: 臨時なら kind=special と臨時の詳細を足す', async () => {
+        special.findOneById.mockResolvedValue({
+            id: 'c1',
+            parentCalendarIds: ['p1'],
+            operationMode: 'append',
+            operatingDates: ['2027-03-20'],
+            replacedTripIds: [],
+        });
+        const result = await service.findOne({ id: 'c1' });
+        expect(result).toEqual({
+            ...calendar,
+            kind: 'special',
+            parentCalendarIds: ['p1'],
+            operationMode: 'append',
+            operatingDates: ['2027-03-20'],
+            replacedTripIds: [],
+        });
+    });
+
+    it('1 件: fields があれば kind は足さない', async () => {
+        const result = await service.findOne({
+            id: 'c1',
+            fields: { calendar: 'calendarName' },
+        });
+        expect(result).toEqual({ id: 'c1', calendarName: '平日' });
+        expect(special.findOneById).not.toHaveBeenCalled();
+    });
+
+    it('1 件: 無ければ null', async () => {
+        query.findOneById.mockResolvedValue(null);
+        expect(await service.findOne({ id: 'x' })).toBeNull();
     });
 
     it('一覧: 指定が無ければ今の応答をそのまま返す', async () => {

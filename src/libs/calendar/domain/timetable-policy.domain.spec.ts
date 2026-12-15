@@ -459,7 +459,7 @@ describe('TimetablePolicy.deleteSpecial', () => {
                 tripCalendarIds: new Map([['A', both.id.value]]),
             }),
             s1.id.value,
-            { tripCount: 0, operationCount: 0 },
+            { tripCount: 0, sightingCount: 0 },
         );
         expect(changes.deleted).toEqual(expect.arrayContaining([s1, both]));
         const created = changes.saved.filter(
@@ -495,23 +495,37 @@ describe('TimetablePolicy.deleteSpecial', () => {
         expect(changes.deleted).toEqual([cancel]);
     });
 
-    it('列車が残る臨時は消せない', () => {
+    it('列車か目撃が残る臨時は消せない', () => {
         const { weekday } = setup();
         const sp = makeSpecial([weekday], ['2027-03-22']);
         expect(() =>
             TimetablePolicy.deleteSpecial(
                 snap({ regulars: [weekday], specials: [sp] }),
                 sp.id.value,
-                { tripCount: 1, operationCount: 0 },
+                { tripCount: 1, sightingCount: 0 },
             ),
-        ).toThrow('列車か運用が残っている');
+        ).toThrow('列車が残っている');
         expect(() =>
             TimetablePolicy.deleteSpecial(
                 snap({ regulars: [weekday], specials: [sp] }),
                 sp.id.value,
-                { tripCount: 0, operationCount: 2 },
+                { tripCount: 0, sightingCount: 2 },
             ),
-        ).toThrow('列車か運用が残っている');
+        ).toThrow('目撃が残っている');
+    });
+
+    it('運用だけが残っていても（目撃が無ければ）消せて、親も失効の対象になる', () => {
+        const { weekday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-22']);
+        const changes = TimetablePolicy.deleteSpecial(
+            snap({ regulars: [weekday], specials: [sp] }),
+            sp.id.value,
+            { tripCount: 0, sightingCount: 0 },
+        );
+        expect(changes.deleted).toContain(sp);
+        expect(changes.touchedCalendarIds).toEqual(
+            expect.arrayContaining([sp.id.value, weekday.id.value]),
+        );
     });
 });
 
@@ -603,5 +617,318 @@ describe('TimetablePolicy 親が 2 つの臨時', () => {
                 [],
             ),
         ).toThrow('臨時の親の定期がスナップショットに入っていません');
+    });
+});
+
+describe('TimetablePolicy 運用の足す・消す・写す', () => {
+    const withOps = (
+        mode: 'replace' | 'append' | 'none',
+        dates = ['2027-03-22'],
+    ) => {
+        const { weekday } = setup();
+        const sp = makeSpecial([weekday], dates, mode);
+        return { weekday, sp };
+    };
+    const s = (
+        weekday: RegularCalendar,
+        sp: SpecialCalendar,
+        nums: Record<string, string[]> = {},
+        extra: SpecialCalendar[] = [],
+    ) =>
+        snap({
+            regulars: [weekday],
+            specials: [sp, ...extra],
+            operationNumbers: new Map(Object.entries(nums)),
+        });
+
+    it('append に運用を足せて、親も touched に入る', () => {
+        const { weekday, sp } = withOps('append');
+        const c = TimetablePolicy.addOperations(s(weekday, sp), {
+            specialId: sp.id.value,
+            operationNumbers: ['91K', '92K'],
+        });
+        expect(c.operationsToCreate).toEqual([
+            { calendarId: sp.id.value, operationNumber: '91K' },
+            { calendarId: sp.id.value, operationNumber: '92K' },
+        ]);
+        expect(c.touchedCalendarIds).toContain(weekday.id.value);
+        expect(c.touchedCalendarIds).toContain(sp.id.value);
+    });
+
+    it('none には足せない', () => {
+        const { weekday, sp } = withOps('none');
+        expect(() =>
+            TimetablePolicy.addOperations(s(weekday, sp), {
+                specialId: sp.id.value,
+                operationNumbers: ['91K'],
+            }),
+        ).toThrow(UseCaseError);
+    });
+
+    it('同じ臨時の中で番号が重なると拒む（入力どうし・既存と）', () => {
+        const { weekday, sp } = withOps('append');
+        expect(() =>
+            TimetablePolicy.addOperations(s(weekday, sp), {
+                specialId: sp.id.value,
+                operationNumbers: ['91K', '91K'],
+            }),
+        ).toThrow('重なって');
+        expect(() =>
+            TimetablePolicy.addOperations(
+                s(weekday, sp, { [sp.id.value]: ['91K'] }),
+                { specialId: sp.id.value, operationNumbers: ['91K'] },
+            ),
+        ).toThrow('重なって');
+    });
+
+    it('append の番号が親の運用番号と同じなら拒み、replace なら通す', () => {
+        const a = withOps('append');
+        expect(() =>
+            TimetablePolicy.addOperations(
+                s(a.weekday, a.sp, { [a.weekday.id.value]: ['10'] }),
+                { specialId: a.sp.id.value, operationNumbers: ['10'] },
+            ),
+        ).toThrow('親の定期と同じ');
+        const r = withOps('replace');
+        expect(
+            TimetablePolicy.addOperations(
+                s(r.weekday, r.sp, { [r.weekday.id.value]: ['10'] }),
+                { specialId: r.sp.id.value, operationNumbers: ['10'] },
+            ).operationsToCreate,
+        ).toHaveLength(1);
+    });
+
+    it('append どうしが同じ日に同じ番号なら拒み、別の日なら通す', () => {
+        const a = withOps('append', ['2027-03-22']);
+        const other = makeSpecial([a.weekday], ['2027-03-22'], 'append', '別');
+        expect(() =>
+            TimetablePolicy.addOperations(
+                s(a.weekday, a.sp, { [other.id.value]: ['91K'] }, [other]),
+                { specialId: a.sp.id.value, operationNumbers: ['91K'] },
+            ),
+        ).toThrow('同じ日に同じ運用番号');
+        const later = makeSpecial([a.weekday], ['2027-03-23'], 'append', '別');
+        expect(
+            TimetablePolicy.addOperations(
+                s(a.weekday, a.sp, { [later.id.value]: ['91K'] }, [later]),
+                { specialId: a.sp.id.value, operationNumbers: ['91K'] },
+            ).operationsToCreate,
+        ).toHaveLength(1);
+    });
+
+    it('append に足す番号が、同じ日に有効な replace の臨時の番号と重なると拒み、別の日なら通す', () => {
+        const a = withOps('append', ['2027-03-22']);
+        const rep = makeSpecial([a.weekday], ['2027-03-22'], 'replace', '置換');
+        expect(() =>
+            TimetablePolicy.addOperations(
+                s(a.weekday, a.sp, { [rep.id.value]: ['91K'] }, [rep]),
+                { specialId: a.sp.id.value, operationNumbers: ['91K'] },
+            ),
+        ).toThrow('追加と置き換えの臨時で運用番号が重なって');
+        const later = makeSpecial(
+            [a.weekday],
+            ['2027-03-23'],
+            'replace',
+            '置換',
+        );
+        expect(
+            TimetablePolicy.addOperations(
+                s(a.weekday, a.sp, { [later.id.value]: ['91K'] }, [later]),
+                { specialId: a.sp.id.value, operationNumbers: ['91K'] },
+            ).operationsToCreate,
+        ).toHaveLength(1);
+    });
+
+    it('replace に足す番号が、同じ日に有効な append の臨時の番号と重なると拒み、別の日なら通す', () => {
+        const r = withOps('replace', ['2027-03-22']);
+        const app = makeSpecial([r.weekday], ['2027-03-22'], 'append', '追加');
+        expect(() =>
+            TimetablePolicy.addOperations(
+                s(r.weekday, r.sp, { [app.id.value]: ['91K'] }, [app]),
+                { specialId: r.sp.id.value, operationNumbers: ['91K'] },
+            ),
+        ).toThrow('追加と置き換えの臨時で運用番号が重なって');
+        const later = makeSpecial(
+            [r.weekday],
+            ['2027-03-23'],
+            'append',
+            '追加',
+        );
+        expect(
+            TimetablePolicy.addOperations(
+                s(r.weekday, r.sp, { [later.id.value]: ['91K'] }, [later]),
+                { specialId: r.sp.id.value, operationNumbers: ['91K'] },
+            ).operationsToCreate,
+        ).toHaveLength(1);
+    });
+
+    it('update: 運転日を替えて、逆の扱いの臨時と番号が重なる日になるなら拒む', () => {
+        const a = withOps('append', ['2027-03-22']);
+        const rep = makeSpecial([a.weekday], ['2027-03-23'], 'replace', '置換');
+        const snapshot = s(
+            a.weekday,
+            a.sp,
+            { [a.sp.id.value]: ['91K'], [rep.id.value]: ['91K'] },
+            [rep],
+        );
+        expect(() =>
+            TimetablePolicy.updateSpecial(snapshot, a.sp.id.value, {
+                operatingDates: ['2027-03-23'],
+            }),
+        ).toThrow('追加と置き換えの臨時で運用番号が重なって');
+    });
+
+    it('update: 運用が残る置き換えの臨時は親を替えられず、同じ親なら通す', () => {
+        const { weekday, holiday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-22'], 'replace');
+        const snapshot = snap({
+            regulars: [weekday, holiday],
+            specials: [sp],
+            operationNumbers: new Map([[sp.id.value, ['1']]]),
+        });
+        expect(() =>
+            TimetablePolicy.updateSpecial(snapshot, sp.id.value, {
+                parentCalendarIds: [holiday.id.value],
+            }),
+        ).toThrow('親を替えられません');
+        expect(() =>
+            TimetablePolicy.updateSpecial(snapshot, sp.id.value, {
+                parentCalendarIds: [weekday.id.value],
+            }),
+        ).not.toThrow();
+    });
+
+    it('setReplacedTrips: この臨時の運用が割り当てている列車は置き換えられない', () => {
+        const { weekday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-22'], 'replace');
+        const snapshot = snap({
+            regulars: [weekday],
+            specials: [sp],
+            tripCalendarIds: new Map([['t1', weekday.id.value]]),
+        });
+        expect(() =>
+            TimetablePolicy.setReplacedTrips(
+                snapshot,
+                sp.id.value,
+                ['t1'],
+                new Set(['t1']),
+            ),
+        ).toThrow('運用が割り当てられている');
+        expect(
+            TimetablePolicy.setReplacedTrips(snapshot, sp.id.value, ['t1']),
+        ).toBeDefined();
+    });
+
+    it('運用の削除: 割り当てか目撃が残れば拒み、なければ id を返す', () => {
+        const { weekday, sp } = withOps('append');
+        const base = { specialId: sp.id.value, operationId: 'op-1' };
+        for (const usage of [
+            { tripOperationListCount: 1, sightingCount: 0 },
+            { tripOperationListCount: 0, sightingCount: 2 },
+        ]) {
+            expect(() =>
+                TimetablePolicy.removeOperation(s(weekday, sp), {
+                    ...base,
+                    usage,
+                }),
+            ).toThrow(UseCaseError);
+        }
+        const c = TimetablePolicy.removeOperation(s(weekday, sp), {
+            ...base,
+            usage: { tripOperationListCount: 0, sightingCount: 0 },
+        });
+        expect(c.operationIdsToDelete).toEqual(['op-1']);
+        expect(c.touchedCalendarIds).toContain(weekday.id.value);
+    });
+
+    it('親から写す: replace で運用が空なら指示を返す', () => {
+        const { weekday, sp } = withOps('replace');
+        const c = TimetablePolicy.copyParentOperations(s(weekday, sp), {
+            specialId: sp.id.value,
+        });
+        expect(c.operationCopy).toEqual({
+            fromCalendarId: weekday.id.value,
+            toCalendarId: sp.id.value,
+        });
+    });
+
+    it('親から写せない: replace でない・運用が既にある', () => {
+        const a = withOps('append');
+        expect(() =>
+            TimetablePolicy.copyParentOperations(s(a.weekday, a.sp), {
+                specialId: a.sp.id.value,
+            }),
+        ).toThrow(UseCaseError);
+        const r = withOps('replace');
+        expect(() =>
+            TimetablePolicy.copyParentOperations(
+                s(r.weekday, r.sp, { [r.sp.id.value]: ['1'] }),
+                { specialId: r.sp.id.value },
+            ),
+        ).toThrow('既にある');
+    });
+
+    it('update: 運用が残っていると operationMode を替えられず、なければ替えられる', () => {
+        const { weekday, sp } = withOps('append');
+        for (const mode of ['replace', 'none'] as const) {
+            expect(() =>
+                TimetablePolicy.updateSpecial(
+                    s(weekday, sp, { [sp.id.value]: ['91K'] }),
+                    sp.id.value,
+                    { operationMode: mode },
+                ),
+            ).toThrow('運用が残っている');
+        }
+        // 同じ値なら通る
+        TimetablePolicy.updateSpecial(
+            s(weekday, sp, { [sp.id.value]: ['91K'] }),
+            sp.id.value,
+            { operationMode: 'append' },
+        );
+        const free = withOps('append');
+        TimetablePolicy.updateSpecial(
+            s(free.weekday, free.sp),
+            free.sp.id.value,
+            {
+                operationMode: 'replace',
+            },
+        );
+    });
+
+    it('update: 運用のある append の親を、同じ番号の運用を持つ親へ付け替えると拒む', () => {
+        const { weekday, holiday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-22'], 'append');
+        const snapshot = snap({
+            regulars: [weekday, holiday],
+            specials: [sp],
+            operationNumbers: new Map([
+                [sp.id.value, ['91K']],
+                [holiday.id.value, ['91K']],
+            ]),
+        });
+        expect(() =>
+            TimetablePolicy.updateSpecial(snapshot, sp.id.value, {
+                parentCalendarIds: [holiday.id.value],
+            }),
+        ).toThrow('新しい親');
+    });
+
+    it('update: 番号が重ならない付け替えは通る', () => {
+        const { weekday, holiday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-22'], 'append');
+        const snapshot = snap({
+            regulars: [weekday, holiday],
+            specials: [sp],
+            operationNumbers: new Map([
+                [sp.id.value, ['91K']],
+                [holiday.id.value, ['10']],
+            ]),
+        });
+        // 運転日が新しい親で有効でなければ別の理由で拒まれるので、運転日は変えず親を足すだけにする
+        expect(() =>
+            TimetablePolicy.updateSpecial(snapshot, sp.id.value, {
+                parentCalendarIds: [weekday.id.value, holiday.id.value],
+            }),
+        ).not.toThrow();
     });
 });

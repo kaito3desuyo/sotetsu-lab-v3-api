@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { SharedCacheModule } from '../../core/modules/shared-cache/shared-cache.module.js';
 import { TripOperationListModel } from '../trip/infrastructure/models/trip-operation-list.model.js';
+import { OperationCommand } from './infrastructure/commands/operation.command.js';
 import { OperationModel } from './infrastructure/models/operation.model.js';
 import { ItinerarySegmentQuery } from './infrastructure/queries/itinerary-segment.query.js';
 import { OperationQuery } from './infrastructure/queries/operation.query.js';
@@ -14,12 +15,14 @@ import { OperationCurrentPositionReader } from './usecase/operation-current-posi
         SharedCacheModule,
     ],
     exports: [
+        OperationCommand,
         OperationQuery,
         ItinerarySegmentQuery,
         ItinerarySegmentReader,
         OperationCurrentPositionReader,
     ],
     providers: [
+        OperationCommand,
         OperationQuery,
         ItinerarySegmentQuery,
         ItinerarySegmentReader,

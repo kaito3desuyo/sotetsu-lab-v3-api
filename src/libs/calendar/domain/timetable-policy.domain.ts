@@ -15,7 +15,11 @@ export interface TimetableSnapshot {
     /** 関わる定期の子と、関わる日に有効な臨時 */
     specials: SpecialCalendar[];
     cancellables: CancellableCalendar[];
-    /** 臨時の id → 運用番号 */
+    /**
+     * カレンダーの id → 運用番号。臨時に加えて、定期（親）の id も入れてよい。
+     * 運用を足すときの「親の定期と同じ番号は断る」は、親の id のエントリを見る
+     * （親の分を別の項目にせず、既存の形に寄せた）
+     */
     operationNumbers: ReadonlyMap<string, string[]>;
     /** 列車の id → 今の calendarId（運休日つきに属する列車と、指定された列車） */
     tripCalendarIds: ReadonlyMap<string, string>;
@@ -27,6 +31,15 @@ export interface TimetableChanges {
     tripMoves: { tripId: string; calendarId: string }[];
     /** 作った・直した・消したカレンダーとその親（失効に使う）。重複なし */
     touchedCalendarIds: string[];
+    /** 運用を足す（呼び出し側が id を振って書く）。運用の変更でだけ入る */
+    operationsToCreate?: { calendarId: string; operationNumber: string }[];
+    /** 消す運用の id。運用の変更でだけ入る */
+    operationIdsToDelete?: string[];
+    /**
+     * 親の運用を臨時へ写す指示。運用と trip_operation_lists の複製は呼び出し側が行う
+     * （置き換えの臨時の親は 1 つだけ）
+     */
+    operationCopy?: { fromCalendarId: string; toCalendarId: string };
 }
 
 export interface SpecialPatch {
@@ -83,6 +96,11 @@ function fingerprint(c: Calendar): string {
         parts.push(c.props.parentId, [...c.props.sourceSpecialIds].sort());
     }
     return JSON.stringify(parts);
+}
+
+function sameSet(a: string[], b: string[]): boolean {
+    const sa = new Set(a);
+    return sa.size === new Set(b).size && b.every((x) => sa.has(x));
 }
 
 function begin(snapshot: TimetableSnapshot): Work {
@@ -223,6 +241,46 @@ function validate(work: Work, targetSpecialId: string | null): void {
                 }
                 seen.set(n, s.id.value);
             }
+        }
+    }
+}
+
+/**
+ * 追加の臨時と置き換えの臨時が同じ日に有効なとき、運用番号が重なる書き込みを断る
+ * （仕様 2.3 章。validate には入れない: 既存のデータの無関係な編集を止めないため・ADR-0027）。
+ * target の番号を、同じ日に有効な、逆の扱いの臨時の番号と突き合わせる
+ */
+function assertNoCrossModeClash(
+    snapshot: TimetableSnapshot,
+    target: SpecialCalendar,
+    numbers: string[],
+): void {
+    const mode = target.props.operationMode;
+    if (mode === 'none' || numbers.length === 0) return;
+    const mine = new Set(numbers);
+    const dates = new Set(target.props.operatingDates);
+    for (const other of snapshot.specials) {
+        if (other.id.value === target.id.value) continue;
+        if (
+            other.props.operationMode === 'none' ||
+            other.props.operationMode === mode
+        ) {
+            continue;
+        }
+        const date = other.props.operatingDates.find((d) => dates.has(d));
+        if (date === undefined) continue;
+        const clash = (
+            snapshot.operationNumbers.get(other.id.value) ?? []
+        ).find((n) => mine.has(n));
+        if (clash !== undefined) {
+            throw new UseCaseError(
+                '同じ日に有効な、追加と置き換えの臨時で運用番号が重なっています',
+                {
+                    calendarIds: [target.id.value, other.id.value],
+                    date,
+                    operationNumber: clash,
+                },
+            );
         }
     }
 }
@@ -398,6 +456,52 @@ export class TimetablePolicy {
     ): TimetableChanges {
         const work = begin(snapshot);
         const special = findSpecial(work, id);
+        if (
+            patch.operationMode !== undefined &&
+            patch.operationMode !== special.props.operationMode &&
+            (snapshot.operationNumbers.get(id) ?? []).length > 0
+        ) {
+            throw new UseCaseError(
+                '運用が残っている臨時は、運用の扱いを替えられません。先に運用を消してください',
+                {
+                    calendarId: id,
+                    from: special.props.operationMode,
+                    to: patch.operationMode,
+                },
+            );
+        }
+        if (
+            patch.parentCalendarIds !== undefined &&
+            special.props.operationMode === 'replace' &&
+            (snapshot.operationNumbers.get(id) ?? []).length > 0 &&
+            !sameSet(patch.parentCalendarIds, special.props.parentIds)
+        ) {
+            throw new UseCaseError(
+                '運用が残っている置き換えの臨時は、親を替えられません。先に運用を消してください',
+                { calendarId: id, parentCalendarIds: patch.parentCalendarIds },
+            );
+        }
+        // 追加の臨時の運用番号が、新しい親の運用番号と同じになる付け替えは拒む
+        // （親の運用番号は snapshot.operationNumbers に親の id で入っている）
+        const ownNumbers = snapshot.operationNumbers.get(id) ?? [];
+        if (
+            patch.parentCalendarIds !== undefined &&
+            special.props.operationMode === 'append' &&
+            ownNumbers.length > 0
+        ) {
+            const parentNumbers = new Set(
+                patch.parentCalendarIds.flatMap(
+                    (pid) => snapshot.operationNumbers.get(pid) ?? [],
+                ),
+            );
+            const clash = ownNumbers.find((n) => parentNumbers.has(n));
+            if (clash !== undefined) {
+                throw new UseCaseError(
+                    '運用番号が新しい親の定期の運用番号と同じになるため、親を付け替えられません',
+                    { calendarId: id, operationNumber: clash },
+                );
+            }
+        }
         special.update({
             calendarName: patch.calendarName,
             operationMode: patch.operationMode,
@@ -406,21 +510,32 @@ export class TimetablePolicy {
                 findRegular(snapshot, pid),
             ),
         });
+        // 運転日を替えたら、新しい日に有効な逆の扱いの臨時と運用番号が重ならないかを見る
+        if (patch.operatingDates !== undefined) {
+            assertNoCrossModeClash(snapshot, special, ownNumbers);
+        }
         return finalize(work, { targetSpecialId: id });
     }
 
     static deleteSpecial(
         snapshot: TimetableSnapshot,
         id: string,
-        usage: { tripCount: number; operationCount: number },
+        usage: { tripCount: number; sightingCount: number },
     ): TimetableChanges {
         const work = begin(snapshot);
         const special = findSpecial(work, id);
-        if (usage.tripCount > 0 || usage.operationCount > 0) {
-            throw new UseCaseError('列車か運用が残っている臨時は消せません', {
+        if (usage.tripCount > 0) {
+            throw new UseCaseError('列車が残っている臨時は消せません', {
                 calendarId: id,
                 ...usage,
             });
+        }
+        // 運用（と写した運用の行）はいっしょに消す。目撃が付いた運用だけは消せない
+        if (usage.sightingCount > 0) {
+            throw new UseCaseError(
+                '目撃が残っている運用がある臨時は消せません',
+                { calendarId: id, ...usage },
+            );
         }
         work.deletedSpecialIds.add(id);
         for (const a of work.tripAssign.values()) a.sources.delete(id);
@@ -434,11 +549,19 @@ export class TimetablePolicy {
         snapshot: TimetableSnapshot,
         specialId: string,
         tripIds: string[],
+        /** この臨時自身の運用が trip_operation_lists で指している列車（渡した列車のうち） */
+        ownOperationTripIds: ReadonlySet<string> = new Set(),
     ): TimetableChanges {
         const work = begin(snapshot);
         const special = findSpecial(work, specialId);
         const wanted = new Set(tripIds);
         for (const tripId of wanted) {
+            if (ownOperationTripIds.has(tripId)) {
+                throw new UseCaseError(
+                    'この臨時の運用が割り当てられている列車は、置き換えの対象にできません。先に運用の割り当てを外してください',
+                    { tripId, specialId },
+                );
+            }
             if (!snapshot.tripCalendarIds.has(tripId)) {
                 throw new UseCaseError('列車が見つかりません', { tripId });
             }
@@ -480,5 +603,155 @@ export class TimetablePolicy {
         const work = begin(snapshot);
         findRegular(snapshot, regularId).replaceRows(rows);
         return finalize(work, { targetSpecialId: null });
+    }
+
+    /** 臨時に運用を足す。運用の id は呼び出し側が振る */
+    static addOperations(
+        snapshot: TimetableSnapshot,
+        input: { specialId: string; operationNumbers: string[] },
+    ): TimetableChanges {
+        const sp = snapshot.specials.find(
+            (s) => s.id.value === input.specialId,
+        );
+        if (!sp) {
+            throw new UseCaseError('臨時のカレンダーが見つかりません', {
+                calendarId: input.specialId,
+            });
+        }
+        if (sp.props.operationMode === 'none') {
+            throw new UseCaseError('運用を持たない臨時には運用を足せません', {
+                calendarId: input.specialId,
+            });
+        }
+        const existing = snapshot.operationNumbers.get(input.specialId) ?? [];
+        const seen = new Set(existing);
+        for (const n of input.operationNumbers) {
+            if (seen.has(n)) {
+                throw new UseCaseError(
+                    '同じ臨時の中で運用番号が重なっています',
+                    {
+                        calendarId: input.specialId,
+                        operationNumber: n,
+                    },
+                );
+            }
+            seen.add(n);
+        }
+        if (sp.props.operationMode === 'append') {
+            const parentNumbers = new Set(
+                sp.props.parentIds.flatMap(
+                    (pid) => snapshot.operationNumbers.get(pid) ?? [],
+                ),
+            );
+            for (const n of input.operationNumbers) {
+                if (parentNumbers.has(n)) {
+                    throw new UseCaseError(
+                        '親の定期と同じ運用番号は、追加の臨時には使えません',
+                        { calendarId: input.specialId, operationNumber: n },
+                    );
+                }
+            }
+        }
+        assertNoCrossModeClash(snapshot, sp, [...seen]);
+        // 足したあとの番号で、append どうしの重なりも見る
+        const merged = new Map(snapshot.operationNumbers);
+        merged.set(input.specialId, [...seen]);
+        const work = begin({ ...snapshot, operationNumbers: merged });
+        const changes = finalize(work, { targetSpecialId: input.specialId });
+        return {
+            ...changes,
+            touchedCalendarIds: [
+                ...new Set([
+                    ...changes.touchedCalendarIds,
+                    ...sp.props.parentIds,
+                ]),
+            ],
+            operationsToCreate: input.operationNumbers.map((n) => ({
+                calendarId: input.specialId,
+                operationNumber: n,
+            })),
+        };
+    }
+
+    /** 臨時の運用を 1 つ消す。その運用が臨時のものかは呼び出し側が確かめる */
+    static removeOperation(
+        snapshot: TimetableSnapshot,
+        input: {
+            specialId: string;
+            operationId: string;
+            usage: { tripOperationListCount: number; sightingCount: number };
+        },
+    ): TimetableChanges {
+        const work = begin(snapshot);
+        const sp = findSpecial(work, input.specialId);
+        if (
+            input.usage.tripOperationListCount > 0 ||
+            input.usage.sightingCount > 0
+        ) {
+            throw new UseCaseError(
+                '運用の割り当てか目撃が残っている運用は消せません',
+                {
+                    calendarId: input.specialId,
+                    operationId: input.operationId,
+                    ...input.usage,
+                },
+            );
+        }
+        const changes = finalize(work, { targetSpecialId: input.specialId });
+        return {
+            ...changes,
+            touchedCalendarIds: [
+                ...new Set([
+                    ...changes.touchedCalendarIds,
+                    ...sp.props.parentIds,
+                ]),
+            ],
+            operationIdsToDelete: [input.operationId],
+        };
+    }
+
+    /** 親の定期の運用を、同じ番号で臨時へ写す指示を返す（replace で運用が空のときだけ） */
+    static copyParentOperations(
+        snapshot: TimetableSnapshot,
+        input: { specialId: string },
+    ): TimetableChanges {
+        const work = begin(snapshot);
+        const sp = findSpecial(work, input.specialId);
+        if (sp.props.operationMode !== 'replace') {
+            throw new UseCaseError(
+                '親から運用を写せるのは、置き換えの臨時だけです',
+                {
+                    calendarId: input.specialId,
+                    operationMode: sp.props.operationMode,
+                },
+            );
+        }
+        if ((snapshot.operationNumbers.get(input.specialId) ?? []).length > 0) {
+            throw new UseCaseError(
+                '運用が既にある臨時には写せません。先に運用を消してください',
+                { calendarId: input.specialId },
+            );
+        }
+        const [parentId] = sp.props.parentIds;
+        if (sp.props.parentIds.length !== 1 || parentId === undefined) {
+            throw new UnexpectedError(
+                '置き換えの臨時の親が 1 つではありません',
+                { calendarId: input.specialId, parentIds: sp.props.parentIds },
+            );
+        }
+        const changes = finalize(work, { targetSpecialId: input.specialId });
+        return {
+            ...changes,
+            touchedCalendarIds: [
+                ...new Set([
+                    ...changes.touchedCalendarIds,
+                    ...sp.props.parentIds,
+                ]),
+            ],
+            operationCopy: {
+                fromCalendarId: parentId,
+                toCalendarId: input.specialId,
+            },
+        };
     }
 }

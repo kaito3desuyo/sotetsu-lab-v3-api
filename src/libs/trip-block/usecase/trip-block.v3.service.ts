@@ -45,6 +45,8 @@ interface TripLike {
     }[];
 }
 
+type ListLike = NonNullable<TripLike['tripOperationLists']>[number];
+
 /** 「次の運用」が 1 つでも設定されているか（null だけなら規則に触れない） */
 function hasNextLink(
     trips: {
@@ -125,25 +127,56 @@ export class TripBlockV3Service {
         removedIds: string[] = [],
     ): Promise<void> {
         if (!hasNextLink(trips)) return;
-        const byCalendar = new Map<
-            string,
-            { trip: TripLike; block: string }[]
-        >();
-        trips.forEach((trip, i) => {
-            const lists = trip.tripOperationLists ?? [];
-            if (!trip.calendarId) {
-                if (lists.some((o) => o.nextTripOperationListId)) {
-                    throw new UseCaseError(
-                        'ダイヤのない列車には次の運用を設定できません',
-                        { reason: 'next_segment_without_calendar' },
-                    );
-                }
-                return;
+        for (const trip of trips) {
+            if (
+                !trip.calendarId &&
+                (trip.tripOperationLists ?? []).some(
+                    (o) => o.nextTripOperationListId,
+                )
+            ) {
+                throw new UseCaseError(
+                    'ダイヤのない列車には次の運用を設定できません',
+                    { reason: 'next_segment_without_calendar' },
+                );
             }
-            byCalendar.set(trip.calendarId, [
-                ...(byCalendar.get(trip.calendarId) ?? []),
-                { trip, block: blockKeys[i] },
-            ]);
+        }
+        // 運用が属するダイヤ（親から写した行は、定期の列車に臨時の運用が付く）
+        const operationIds = [
+            ...new Set(
+                trips.flatMap((t) =>
+                    (t.tripOperationLists ?? [])
+                        .map((o) => o.operationId)
+                        .filter((id): id is string => !!id),
+                ),
+            ),
+        ];
+        const operationCalendars = new Map<string, string>(
+            (operationIds.length === 0
+                ? []
+                : await this.operationQuery.findCalendarIdByOperationIds({
+                      operationIds,
+                  })
+            ).map((o) => [o.operationId, o.calendarId]),
+        );
+        // ダイヤごとに、送られた列と、その列の運用の組を束ねる
+        type Item = { trip: TripLike; block: string; lists: ListLike[] };
+        const byCalendar = new Map<string, Item[]>();
+        trips.forEach((trip, i) => {
+            const groups = new Map<string, ListLike[]>();
+            for (const o of trip.tripOperationLists ?? []) {
+                const calendarId =
+                    (o.operationId
+                        ? operationCalendars.get(o.operationId)
+                        : undefined) ?? trip.calendarId;
+                if (!calendarId) continue;
+                groups.set(calendarId, [...(groups.get(calendarId) ?? []), o]);
+            }
+            for (const [calendarId, lists] of groups) {
+                byCalendar.set(calendarId, [
+                    ...(byCalendar.get(calendarId) ?? []),
+                    { trip, block: blockKeys[i], lists },
+                ]);
+            }
         });
         for (const [calendarId, items] of byCalendar) {
             const existing =
@@ -156,8 +189,8 @@ export class TripBlockV3Service {
             NextOperationPolicy.validate({
                 segments: existing,
                 removedIds,
-                proposed: items.flatMap(({ trip, block }) =>
-                    (trip.tripOperationLists ?? []).map((o) => {
+                proposed: items.flatMap(({ trip, block, lists }) =>
+                    lists.map((o) => {
                         const departure = trip.times?.find(
                             (x) => x.stationId === o.startStationId,
                         );

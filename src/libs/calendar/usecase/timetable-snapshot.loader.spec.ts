@@ -180,6 +180,15 @@ describe('TimetableSnapshotLoader', () => {
         expect(repository.findOperationNumbers).toHaveBeenCalledWith(manager, [
             'sp1',
             'sp9',
+            'r1',
+            'r2',
+            'r9',
+        ]);
+        // 親の定期の id も入る（TimetablePolicy が親と同じ番号を断るのに要る）
+        expect(snapshot.regulars.map((r) => r.id.value)).toEqual([
+            'r1',
+            'r2',
+            'r9',
         ]);
         expect(snapshot.operationNumbers.get('sp1')).toEqual(['10']);
     });

@@ -94,9 +94,12 @@ export class TimetableSnapshotLoader {
         }
         const regulars = [...regularMap.values()];
 
+        // 臨時に加えて親の定期の運用番号も読む（TimetablePolicy が親と同じ番号を断るのに使う。
+        // 無いと、検査が黙って通ってしまう）
         const operationNumbers =
             await this.calendarRepository.findOperationNumbers(manager, [
                 ...specials.keys(),
+                ...regularMap.keys(),
             ]);
 
         // 運休日つきの列車は全部入れる（欠けると、使われていないと見て消してしまう）

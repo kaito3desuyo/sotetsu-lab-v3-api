@@ -178,7 +178,7 @@ describe('CalendarRepository (e2e・手元の DB)', () => {
 
             expect(
                 await repository.countUsage(manager, special.id.value),
-            ).toEqual({ tripCount: 0, operationCount: 0 });
+            ).toEqual({ tripCount: 0 });
             expect(
                 (
                     await repository.findOperationNumbers(manager, [

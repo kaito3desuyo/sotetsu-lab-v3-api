@@ -39,6 +39,7 @@
         - `PATCH /v3/special-timetables/:id`
         - `DELETE /v3/special-timetables/:id`
         - `PUT /v3/special-timetables/:id/replaced-trips`
+    - ADR-0027 で、これらの口を `/v3/calendars` の下へ移した（`/v3/special-timetables` は無い）。以下は当時の記録。
     - `POST /v3/calendar-dates` と `DELETE /v3/calendar-dates/:id` は、臨時と運休日つきには 422 を返す。定期には `TimetablePolicy` を通す。
 7. **失効は `calendar:<id>` だけを使う。** 書き込みに関わったカレンダーとその親の `calendar:<id>` を失効させる。`calendar-date:<日付>` のタグは作らない。日付で開くページは、その日に有効なカレンダーすべての `calendar:<id>` を付ける。その日の定期は必ず含まれるので、臨時や運休日つきの運転日を足した日も外した日も、親の定期のタグで捨てられる。日付ごとにタグを送らずに済む。親のタグを捨てると親の時刻表のページも捨てるが、書き込みはまれなので構わない。
     - 例外が 1 つある。`POST /v3/calendar-dates` と `DELETE /v3/calendar-dates/:id` は、過ぎた日の行なら `sighting-date:<日付>` のタグも送る。過去の運用情報のページは、その日のダイヤを `calendar_dates` も見て引くためである。
@@ -61,6 +62,7 @@
 - 同じ日に replace の臨時が 2 つ重なる書き込みと、append の臨時どうしで同じ日に同じ運用番号を持つ書き込みは、`TimetablePolicy` が 422 で断る。
 - 次は段 2b に回した。
     - replace の運用のコピー（定期の列車に臨時の運用を足す）
+        - 済み。ADR-0027 で、臨時ダイヤの下の口として足した。
     - 手で入れる運休日（`PUT /v3/trips/:id/removed-dates`）
     - SQL で変えた定期ダイヤの曜日・期間を、運休日つきの写しや臨時の期間へ反映すること。API に口が無いので、この段では追わない。
 

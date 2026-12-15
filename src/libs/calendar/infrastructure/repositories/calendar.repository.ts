@@ -228,16 +228,12 @@ export class CalendarRepository {
     async countUsage(
         manager: EntityManager,
         calendarId: string,
-    ): Promise<{ tripCount: number; operationCount: number }> {
+    ): Promise<{ tripCount: number }> {
         const tripCount = await manager
             .createQueryBuilder(TripModel, 't')
             .where('t.calendarId = :calendarId', { calendarId })
             .getCount();
-        const operationCount = await manager
-            .createQueryBuilder(OperationModel, 'o')
-            .where('o.calendarId = :calendarId', { calendarId })
-            .getCount();
-        return { tripCount, operationCount };
+        return { tripCount };
     }
 
     /**
