@@ -14,10 +14,15 @@ function fakeManager() {
         'from',
         'select',
         'subQuery',
+        'innerJoin',
     ]) {
         qb[m] = vi.fn(() => qb);
     }
     qb.getMany = vi.fn(async () => [{ id: 'a' }, { id: 'b' }]);
+    qb.getRawMany = vi.fn(async () => [
+        { calendarId: 'k1' },
+        { calendarId: 'k2' },
+    ]);
     qb.getCount = vi.fn(async () => 3);
     qb.getQuery = vi.fn(() => '(SELECT d.id FROM x d)');
     qb.execute = vi.fn(async () => ({}));
@@ -47,6 +52,22 @@ describe('OperationCommand（臨時を消すための口）', () => {
         await command.clearNextReferencesToOperations(f.manager, []);
         await command.deleteTripOperationListsByOperationIds(f.manager, []);
         expect(f.raw.createQueryBuilder).not.toHaveBeenCalled();
+    });
+
+    it('findTripCalendarIdsByOperationIds は列車の calendar_id を返し、空なら問い合わせない', async () => {
+        const f = fakeManager();
+        await expect(
+            command.findTripCalendarIdsByOperationIds(f.manager, ['o1']),
+        ).resolves.toEqual(['k1', 'k2']);
+        expect(f.qb.select).toHaveBeenCalledWith(
+            'DISTINCT t.calendarId',
+            'calendarId',
+        );
+        const e = fakeManager();
+        await expect(
+            command.findTripCalendarIdsByOperationIds(e.manager, []),
+        ).resolves.toEqual([]);
+        expect(e.raw.createQueryBuilder).not.toHaveBeenCalled();
     });
 
     it('目撃の数・next を NULL・行の削除は、渡した運用の id で絞る', async () => {

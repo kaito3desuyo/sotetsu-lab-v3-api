@@ -24,6 +24,18 @@ import { persistTimetableChanges } from './persist-timetable-changes.js';
 import { TimetableSnapshotLoader } from './timetable-snapshot.loader.js';
 import { lockTimetableWrites } from './timetable-write-lock.js';
 
+function withTouched(
+    changes: TimetableChanges,
+    calendarIds: string[],
+): TimetableChanges {
+    return {
+        ...changes,
+        touchedCalendarIds: [
+            ...new Set([...changes.touchedCalendarIds, ...calendarIds]),
+        ],
+    };
+}
+
 /**
  * 臨時ダイヤの書き込み。どれも 1 トランザクションで、
  * 最初に書き込みの直列化のロック → 定期を FOR UPDATE で押さえる → 読む → TimetablePolicy → 書く の順。
@@ -125,6 +137,12 @@ export class SpecialTimetableV3Service {
                 tripCount,
                 sightingCount,
             });
+            // 行を消す前に、その行が載っている列車のカレンダー（運休日つきも）を控える
+            const listCalendarIds =
+                await this.operationCommand.findTripCalendarIdsByOperationIds(
+                    manager,
+                    operationIds,
+                );
             await this.operationCommand.clearNextReferencesToOperations(
                 manager,
                 operationIds,
@@ -135,7 +153,7 @@ export class SpecialTimetableV3Service {
             );
             await this.operationCommand.deleteByIds(manager, operationIds);
             await this.#persist(manager, result);
-            return result;
+            return withTouched(result, listCalendarIds);
         });
         await this.#afterCommit(changes);
     }
@@ -264,7 +282,16 @@ export class SpecialTimetableV3Service {
                     manager,
                     operationCopy,
                 );
-                return { changes: result, created: models };
+                // 写した行が載った列車のカレンダー（運休日つきも）の画面も捨てる
+                const listCalendarIds =
+                    await this.operationCommand.findTripCalendarIdsByOperationIds(
+                        manager,
+                        models.map((m) => m.id),
+                    );
+                return {
+                    changes: withTouched(result, listCalendarIds),
+                    created: models,
+                };
             },
         );
         await this.#afterCommit(changes);

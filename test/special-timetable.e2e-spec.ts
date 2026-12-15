@@ -538,6 +538,7 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
         await runner.startTransaction();
         try {
             const { manager } = runner;
+            const invalidated: string[][] = [];
             const service = new SpecialTimetableV3Service(
                 {
                     transaction: async (cb: (m: typeof manager) => unknown) =>
@@ -547,7 +548,11 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 loader,
                 tripCommand,
                 new SpecialTimetableQuery(manager.getRepository(CalendarModel)),
-                { invalidate: async () => undefined } as never,
+                {
+                    invalidate: async ({ tags }: { tags: string[] }) => {
+                        invalidated.push(tags);
+                    },
+                } as never,
                 { invalidate: async () => undefined } as never,
                 { send: async () => undefined } as never,
                 new OperationCommand(),
@@ -623,7 +628,21 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 'UPDATE trip_operation_lists SET next_trip_operation_list_id = $1 WHERE id = $2',
                 [strayRows[0].b, strayRows[0].a],
             );
+            // 写した行が載った列車のカレンダー（運休日つき含む）
+            const listCalendars: { id: string }[] = await runner.query(
+                `SELECT DISTINCT t.calendar_id AS id FROM trip_operation_lists l
+                 JOIN trips t ON t.id = l.trip_id
+                 JOIN operations o ON o.id = l.operation_id AND o.calendar_id = $1`,
+                [first],
+            );
+            expect(listCalendars.length).toBeGreaterThan(0);
+            invalidated.length = 0;
             await service.deleteOneById(first);
+            expect(invalidated.flat()).toEqual(
+                expect.arrayContaining(
+                    listCalendars.map((c) => `calendar:${c.id}`),
+                ),
+            );
             expect(await totalLists()).toBe(listsBefore);
             const nulled: { next_trip_operation_list_id: string | null }[] =
                 await runner.query(

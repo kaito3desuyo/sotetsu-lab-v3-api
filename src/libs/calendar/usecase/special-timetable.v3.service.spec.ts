@@ -137,6 +137,10 @@ describe('SpecialTimetableV3Service', () => {
                     calls.push('countSightings');
                     return 0;
                 }),
+                findTripCalendarIdsByOperationIds: vi.fn(async () => {
+                    calls.push('findListCalendars');
+                    return ['cancel-cal'];
+                }),
                 clearNextReferencesToOperations: vi.fn(async () => {
                     calls.push('clearNext');
                 }),
@@ -300,12 +304,13 @@ describe('SpecialTimetableV3Service', () => {
 
         await service.deleteOneById(special.id.value);
 
-        expect(calls.slice(0, 11)).toEqual([
+        expect(calls.slice(0, 12)).toEqual([
             'begin',
             LOCK,
             'load',
             'lockOperations',
             'countSightings',
+            'findListCalendars',
             'clearNext',
             'deleteLists',
             'deleteOperations',
@@ -324,6 +329,7 @@ describe('SpecialTimetableV3Service', () => {
             tags: expect.arrayContaining([
                 `calendar:${special.id.value}`,
                 `calendar:${R1}`,
+                'calendar:cancel-cal',
             ]),
         });
         expect(deps.socket.send).toHaveBeenCalledWith({ type: 'timetable' });
@@ -544,18 +550,23 @@ describe('SpecialTimetableV3Service', () => {
             fromCalendarId: R1,
             toCalendarId: special.id.value,
         });
-        expect(calls.slice(0, 5)).toEqual([
+        expect(calls.slice(0, 6)).toEqual([
             'begin',
             LOCK,
             'load',
             'moveTrips',
             'copyOperations',
+            'findListCalendars',
         ]);
+        expect(
+            deps.operations.findTripCalendarIdsByOperationIds,
+        ).toHaveBeenCalledWith(manager, ['op-n']);
         expect(result.map((o) => o.operationNumber)).toEqual(['100']);
         expect(deps.cdn.invalidate).toHaveBeenCalledWith({
             tags: expect.arrayContaining([
                 `calendar:${special.id.value}`,
                 `calendar:${R1}`,
+                'calendar:cancel-cal',
             ]),
         });
         expect(deps.cdn.invalidate).toHaveBeenCalledTimes(1);

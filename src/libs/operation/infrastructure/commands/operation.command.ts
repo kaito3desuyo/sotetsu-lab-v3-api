@@ -89,6 +89,23 @@ export class OperationCommand {
             .getCount();
     }
 
+    /** 渡した運用の trip_operation_lists が載っている列車の calendar_id（重複なし）。画面の失効の対象を決める */
+    async findTripCalendarIdsByOperationIds(
+        manager: EntityManager,
+        operationIds: string[],
+    ): Promise<string[]> {
+        if (operationIds.length === 0) {
+            return [];
+        }
+        const rows = await manager
+            .createQueryBuilder(TripOperationListModel, 'l')
+            .innerJoin(TripModel, 't', 't.id = l.tripId')
+            .select('DISTINCT t.calendarId', 'calendarId')
+            .where('l.operationId IN (:...operationIds)', { operationIds })
+            .getRawMany<{ calendarId: string }>();
+        return rows.map((r) => r.calendarId);
+    }
+
     /**
      * 渡した運用の trip_operation_lists を指している next を NULL にする。
      * 消す行を指す next を残さないための防御（写した行は普通、写した行しか指さない）
