@@ -459,7 +459,7 @@ describe('TimetablePolicy.deleteSpecial', () => {
                 tripCalendarIds: new Map([['A', both.id.value]]),
             }),
             s1.id.value,
-            { tripCount: 0, operationCount: 0 },
+            { tripCount: 0, sightingCount: 0 },
         );
         expect(changes.deleted).toEqual(expect.arrayContaining([s1, both]));
         const created = changes.saved.filter(
@@ -495,23 +495,37 @@ describe('TimetablePolicy.deleteSpecial', () => {
         expect(changes.deleted).toEqual([cancel]);
     });
 
-    it('列車が残る臨時は消せない', () => {
+    it('列車か目撃が残る臨時は消せない', () => {
         const { weekday } = setup();
         const sp = makeSpecial([weekday], ['2027-03-22']);
         expect(() =>
             TimetablePolicy.deleteSpecial(
                 snap({ regulars: [weekday], specials: [sp] }),
                 sp.id.value,
-                { tripCount: 1, operationCount: 0 },
+                { tripCount: 1, sightingCount: 0 },
             ),
-        ).toThrow('列車か運用が残っている');
+        ).toThrow('列車が残っている');
         expect(() =>
             TimetablePolicy.deleteSpecial(
                 snap({ regulars: [weekday], specials: [sp] }),
                 sp.id.value,
-                { tripCount: 0, operationCount: 2 },
+                { tripCount: 0, sightingCount: 2 },
             ),
-        ).toThrow('列車か運用が残っている');
+        ).toThrow('目撃が残っている');
+    });
+
+    it('運用だけが残っていても（目撃が無ければ）消せて、親も失効の対象になる', () => {
+        const { weekday } = setup();
+        const sp = makeSpecial([weekday], ['2027-03-22']);
+        const changes = TimetablePolicy.deleteSpecial(
+            snap({ regulars: [weekday], specials: [sp] }),
+            sp.id.value,
+            { tripCount: 0, sightingCount: 0 },
+        );
+        expect(changes.deleted).toContain(sp);
+        expect(changes.touchedCalendarIds).toEqual(
+            expect.arrayContaining([sp.id.value, weekday.id.value]),
+        );
     });
 });
 

@@ -107,8 +107,33 @@ export class SpecialTimetableV3Service {
                 current.props.parentIds,
                 { dates: current.props.operatingDates },
             );
-            const usage = await this.calendarRepository.countUsage(manager, id);
-            const result = TimetablePolicy.deleteSpecial(snapshot, id, usage);
+            // 運用の行を FOR UPDATE で押さえてから目撃を数える（removeOperation と同じ理由）
+            const operationIds =
+                await this.operationCommand.findIdsByCalendarId(manager, id, {
+                    lock: true,
+                });
+            const { tripCount } = await this.calendarRepository.countUsage(
+                manager,
+                id,
+            );
+            const sightingCount =
+                await this.operationCommand.countSightingsByOperationIds(
+                    manager,
+                    operationIds,
+                );
+            const result = TimetablePolicy.deleteSpecial(snapshot, id, {
+                tripCount,
+                sightingCount,
+            });
+            await this.operationCommand.clearNextReferencesToOperations(
+                manager,
+                operationIds,
+            );
+            await this.operationCommand.deleteTripOperationListsByOperationIds(
+                manager,
+                operationIds,
+            );
+            await this.operationCommand.deleteByIds(manager, operationIds);
             await this.#persist(manager, result);
             return result;
         });

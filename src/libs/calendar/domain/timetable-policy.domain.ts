@@ -520,15 +520,22 @@ export class TimetablePolicy {
     static deleteSpecial(
         snapshot: TimetableSnapshot,
         id: string,
-        usage: { tripCount: number; operationCount: number },
+        usage: { tripCount: number; sightingCount: number },
     ): TimetableChanges {
         const work = begin(snapshot);
         const special = findSpecial(work, id);
-        if (usage.tripCount > 0 || usage.operationCount > 0) {
-            throw new UseCaseError('列車か運用が残っている臨時は消せません', {
+        if (usage.tripCount > 0) {
+            throw new UseCaseError('列車が残っている臨時は消せません', {
                 calendarId: id,
                 ...usage,
             });
+        }
+        // 運用（と写した運用の行）はいっしょに消す。目撃が付いた運用だけは消せない
+        if (usage.sightingCount > 0) {
+            throw new UseCaseError(
+                '目撃が残っている運用がある臨時は消せません',
+                { calendarId: id, ...usage },
+            );
         }
         work.deletedSpecialIds.add(id);
         for (const a of work.tripAssign.values()) a.sources.delete(id);

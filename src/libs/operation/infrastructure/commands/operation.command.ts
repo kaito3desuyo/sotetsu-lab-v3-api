@@ -59,6 +59,79 @@ export class OperationCommand {
             .execute();
     }
 
+    /** その臨時の運用の id。lock なら FOR UPDATE で押さえる（目撃の投稿と競らせない） */
+    async findIdsByCalendarId(
+        manager: EntityManager,
+        calendarId: string,
+        options: { lock?: boolean } = {},
+    ): Promise<string[]> {
+        const qb = manager
+            .createQueryBuilder(OperationModel, 'o')
+            .where('o.calendarId = :calendarId', { calendarId })
+            .orderBy('o.id', 'ASC');
+        if (options.lock) {
+            qb.setLock('pessimistic_write');
+        }
+        return (await qb.getMany()).map((o) => o.id);
+    }
+
+    /** 渡した運用に付いている目撃の数 */
+    async countSightingsByOperationIds(
+        manager: EntityManager,
+        operationIds: string[],
+    ): Promise<number> {
+        if (operationIds.length === 0) {
+            return 0;
+        }
+        return manager
+            .createQueryBuilder(OperationSightingModel, 's')
+            .where('s.operationId IN (:...operationIds)', { operationIds })
+            .getCount();
+    }
+
+    /**
+     * 渡した運用の trip_operation_lists を指している next を NULL にする。
+     * 消す行を指す next を残さないための防御（写した行は普通、写した行しか指さない）
+     */
+    async clearNextReferencesToOperations(
+        manager: EntityManager,
+        operationIds: string[],
+    ): Promise<void> {
+        if (operationIds.length === 0) {
+            return;
+        }
+        const qb = manager.createQueryBuilder();
+        await qb
+            .update(TripOperationListModel)
+            .set({ nextTripOperationListId: null })
+            .where(
+                `next_trip_operation_list_id IN ${qb
+                    .subQuery()
+                    .select('d.id')
+                    .from(TripOperationListModel, 'd')
+                    .where('d.operationId IN (:...operationIds)')
+                    .getQuery()}`,
+                { operationIds },
+            )
+            .execute();
+    }
+
+    /** 渡した運用の trip_operation_lists を消す */
+    async deleteTripOperationListsByOperationIds(
+        manager: EntityManager,
+        operationIds: string[],
+    ): Promise<void> {
+        if (operationIds.length === 0) {
+            return;
+        }
+        await manager
+            .createQueryBuilder()
+            .delete()
+            .from(TripOperationListModel)
+            .where('operation_id IN (:...operationIds)', { operationIds })
+            .execute();
+    }
+
     /** その臨時の運用が指す列車のうち、渡した列車の id に入っているもの */
     async findTripIdsReferencedByCalendar(
         manager: EntityManager,

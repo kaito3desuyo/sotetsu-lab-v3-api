@@ -129,6 +129,20 @@ describe('SpecialTimetableV3Service', () => {
                 deleteByIds: vi.fn(async () => {
                     calls.push('deleteOperations');
                 }),
+                findIdsByCalendarId: vi.fn(async () => {
+                    calls.push('lockOperations');
+                    return ['op-a', 'op-b'];
+                }),
+                countSightingsByOperationIds: vi.fn(async () => {
+                    calls.push('countSightings');
+                    return 0;
+                }),
+                clearNextReferencesToOperations: vi.fn(async () => {
+                    calls.push('clearNext');
+                }),
+                deleteTripOperationListsByOperationIds: vi.fn(async () => {
+                    calls.push('deleteLists');
+                }),
                 countUsage: vi.fn(async () => ({
                     tripOperationListCount: 0,
                     sightingCount: 0,
@@ -249,7 +263,7 @@ describe('SpecialTimetableV3Service', () => {
         expect(saved).toBeInstanceOf(CancellableCalendar);
     });
 
-    it('deleteOneById は列車か運用が残っていれば消さず、失効もしない', async () => {
+    it('deleteOneById は列車が残っていれば消さず、失効もしない', async () => {
         const special = SpecialCalendar.create({
             serviceId: 's',
             calendarName: '臨時',
@@ -288,15 +302,60 @@ describe('SpecialTimetableV3Service', () => {
 
         await service.deleteOneById(special.id.value);
 
-        expect(calls.slice(0, 6)).toEqual([
+        expect(calls.slice(0, 11)).toEqual([
             'begin',
             LOCK,
             'load',
+            'lockOperations',
+            'countSightings',
+            'clearNext',
+            'deleteLists',
+            'deleteOperations',
             'moveTrips',
             'delete:special',
             'commit',
         ]);
+        expect(
+            deps.operations.deleteTripOperationListsByOperationIds,
+        ).toHaveBeenCalledWith(manager, ['op-a', 'op-b']);
+        expect(deps.operations.deleteByIds).toHaveBeenCalledWith(manager, [
+            'op-a',
+            'op-b',
+        ]);
+        expect(deps.cdn.invalidate).toHaveBeenCalledWith({
+            tags: expect.arrayContaining([
+                `calendar:${special.id.value}`,
+                `calendar:${R1}`,
+            ]),
+        });
         expect(deps.socket.send).toHaveBeenCalledWith({ type: 'timetable' });
+    });
+
+    it('deleteOneById は目撃のある運用があれば何も消さず、失効もしない', async () => {
+        const special = SpecialCalendar.create({
+            serviceId: 's',
+            calendarName: '臨時',
+            parents: [snapshot.regulars[0]],
+            operationMode: 'append',
+            operatingDates: ['2027-03-20'],
+        });
+        snapshot.specials = [special];
+        deps.repository.findById.mockResolvedValue(special);
+        deps.repository.countUsage.mockResolvedValue({
+            tripCount: 0,
+            operationCount: 2,
+        });
+        deps.operations.countSightingsByOperationIds.mockResolvedValue(1);
+
+        await expect(service.deleteOneById(special.id.value)).rejects.toThrow(
+            /目撃が残っている/,
+        );
+        expect(deps.operations.deleteByIds).not.toHaveBeenCalled();
+        expect(
+            deps.operations.deleteTripOperationListsByOperationIds,
+        ).not.toHaveBeenCalled();
+        expect(deps.repository.delete).not.toHaveBeenCalled();
+        expect(deps.cdn.invalidate).not.toHaveBeenCalled();
     });
 
     it('DELETE は置き換えた列車が運休日つきに残っていても、列車を親へ戻して運休日つきを消し、親の失効タグを出す', async () => {

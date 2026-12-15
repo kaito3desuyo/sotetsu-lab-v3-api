@@ -200,7 +200,7 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 { tripId: otherRows[0].id, calendarId: created.id },
             ]);
             await expect(service.deleteOneById(created.id)).rejects.toThrow(
-                /列車か運用が残っている/,
+                /列車が残っている/,
             );
             await tripCommand.moveTrips(manager, [
                 { tripId: otherRows[0].id, calendarId: holidayId },
@@ -526,6 +526,121 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
             };
             expect(await countOf(tripX)).toBeGreaterThan(0);
             expect(await countOf(tripY)).toBe(0);
+        } finally {
+            await runner.rollbackTransaction();
+            await runner.release();
+        }
+    });
+
+    it('臨時を消すと、運用と親の列車に写した行もいっしょに消える。目撃のある運用があれば 422（最後にロールバック）', async () => {
+        const runner = dataSource.createQueryRunner();
+        await runner.connect();
+        await runner.startTransaction();
+        try {
+            const { manager } = runner;
+            const service = new SpecialTimetableV3Service(
+                {
+                    transaction: async (cb: (m: typeof manager) => unknown) =>
+                        cb(manager),
+                } as unknown as DataSource,
+                repository,
+                loader,
+                tripCommand,
+                new SpecialTimetableQuery(manager.getRepository(CalendarModel)),
+                { invalidate: async () => undefined } as never,
+                { invalidate: async () => undefined } as never,
+                { send: async () => undefined } as never,
+                new OperationCommand(),
+            );
+            const parentRows: { cid: string; tid: string }[] =
+                await runner.query(
+                    `SELECT c.id AS cid, t.id AS tid
+                     FROM calendars c
+                     JOIN trips t ON t.calendar_id = c.id
+                     JOIN trip_operation_lists l ON l.trip_id = t.id
+                     JOIN operations o ON o.id = l.operation_id AND o.calendar_id = c.id
+                     WHERE c.end_date IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM calendar_parents p WHERE p.calendar_id = c.id)
+                       AND NOT EXISTS (SELECT 1 FROM calendar_special_settings s WHERE s.calendar_id = c.id)
+                       AND NOT EXISTS (SELECT 1 FROM calendar_cancellation_sources x WHERE x.cancellable_calendar_id = c.id)
+                     ORDER BY c.start_date DESC, t.id LIMIT 1`,
+                );
+            const { cid: parentId, tid: replacedTripId } = parentRows[0];
+            const parentSnapshot = async (): Promise<string> =>
+                JSON.stringify(
+                    await runner.query(
+                        `SELECT o.id AS oid, l.id, l.trip_id, l.next_trip_operation_list_id
+                         FROM operations o
+                         LEFT JOIN trip_operation_lists l ON l.operation_id = o.id
+                         WHERE o.calendar_id = $1 ORDER BY o.id, l.id`,
+                        [parentId],
+                    ),
+                );
+            const totalLists = async (): Promise<number> => {
+                const rows: { n: string }[] = await runner.query(
+                    'SELECT count(*) AS n FROM trip_operation_lists',
+                );
+                return Number(rows[0].n);
+            };
+            const parent = await repository.findById(manager, parentId);
+            if (!(parent instanceof RegularCalendar)) {
+                throw new Error('親が定期でない');
+            }
+            const parentBefore = await parentSnapshot();
+            const listsBefore = await totalLists();
+
+            const make = async (name: string) => {
+                const created = await service.create({
+                    calendarName: name,
+                    parentCalendarIds: [parentId],
+                    operationMode: 'replace',
+                    operatingDates: activeDates(parent, 1),
+                });
+                await service.setReplacedTrips(created.id, [replacedTripId]);
+                await service.copyOperationsFromParent(created.id);
+                await service.addOperations(created.id, ['91K']);
+                return created.id;
+            };
+
+            // 消せる: 運用も写した行も消え、親の行は元のまま
+            const first = await make('TEST 消す');
+            expect(await totalLists()).toBeGreaterThan(listsBefore);
+            await service.deleteOneById(first);
+            expect(await totalLists()).toBe(listsBefore);
+            expect(await parentSnapshot()).toBe(parentBefore);
+            const ops: { n: string }[] = await runner.query(
+                'SELECT count(*) AS n FROM operations WHERE calendar_id = $1',
+                [first],
+            );
+            expect(Number(ops[0].n)).toBe(0);
+            expect(await service.findOneById(first).catch(() => null)).toBe(
+                null,
+            );
+
+            // 目撃のある運用があれば 422 で、何も消えない
+            const second = await make('TEST 目撃あり');
+            const listsWithCopy = await totalLists();
+            const opRows: { id: string }[] = await runner.query(
+                `SELECT id FROM operations WHERE calendar_id = $1 AND operation_number = '91K'`,
+                [second],
+            );
+            const formations: { id: string }[] = await runner.query(
+                'SELECT id FROM formations LIMIT 1',
+            );
+            await runner.query(
+                `INSERT INTO operation_sightings (formation_id, operation_id, sighting_time)
+                 VALUES ($1, $2, now())`,
+                [formations[0].id, opRows[0].id],
+            );
+            await expect(service.deleteOneById(second)).rejects.toThrow(
+                /目撃が残っている/,
+            );
+            expect(await totalLists()).toBe(listsWithCopy);
+            const still: { n: string }[] = await runner.query(
+                'SELECT count(*) AS n FROM operations WHERE calendar_id = $1',
+                [second],
+            );
+            expect(Number(still[0].n)).toBeGreaterThan(1);
         } finally {
             await runner.rollbackTransaction();
             await runner.release();

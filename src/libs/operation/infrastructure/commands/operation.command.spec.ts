@@ -1,0 +1,75 @@
+import type { EntityManager } from 'typeorm';
+import { OperationCommand } from './operation.command.js';
+
+function fakeManager() {
+    const qb: Record<string, ReturnType<typeof vi.fn>> = {};
+    for (const m of [
+        'where',
+        'andWhere',
+        'orderBy',
+        'setLock',
+        'update',
+        'set',
+        'delete',
+        'from',
+        'select',
+        'subQuery',
+    ]) {
+        qb[m] = vi.fn(() => qb);
+    }
+    qb.getMany = vi.fn(async () => [{ id: 'a' }, { id: 'b' }]);
+    qb.getCount = vi.fn(async () => 3);
+    qb.getQuery = vi.fn(() => '(SELECT d.id FROM x d)');
+    qb.execute = vi.fn(async () => ({}));
+    const manager = { createQueryBuilder: vi.fn(() => qb) };
+    return { manager: manager as unknown as EntityManager, qb, raw: manager };
+}
+
+describe('OperationCommand（臨時を消すための口）', () => {
+    const command = new OperationCommand();
+
+    it('findIdsByCalendarId は lock のときだけ FOR UPDATE を付ける', async () => {
+        const locked = fakeManager();
+        await expect(
+            command.findIdsByCalendarId(locked.manager, 'c', { lock: true }),
+        ).resolves.toEqual(['a', 'b']);
+        expect(locked.qb.setLock).toHaveBeenCalledWith('pessimistic_write');
+        const plain = fakeManager();
+        await command.findIdsByCalendarId(plain.manager, 'c');
+        expect(plain.qb.setLock).not.toHaveBeenCalled();
+    });
+
+    it('運用が空なら、数えも消しも問い合わせない', async () => {
+        const f = fakeManager();
+        expect(await command.countSightingsByOperationIds(f.manager, [])).toBe(
+            0,
+        );
+        await command.clearNextReferencesToOperations(f.manager, []);
+        await command.deleteTripOperationListsByOperationIds(f.manager, []);
+        expect(f.raw.createQueryBuilder).not.toHaveBeenCalled();
+    });
+
+    it('目撃の数・next を NULL・行の削除は、渡した運用の id で絞る', async () => {
+        const f = fakeManager();
+        expect(
+            await command.countSightingsByOperationIds(f.manager, ['o1']),
+        ).toBe(3);
+        expect(f.qb.where).toHaveBeenCalledWith(
+            's.operationId IN (:...operationIds)',
+            { operationIds: ['o1'] },
+        );
+        await command.clearNextReferencesToOperations(f.manager, ['o1']);
+        expect(f.qb.set).toHaveBeenCalledWith({
+            nextTripOperationListId: null,
+        });
+        expect(f.qb.where).toHaveBeenCalledWith(
+            expect.stringContaining('next_trip_operation_list_id IN'),
+            { operationIds: ['o1'] },
+        );
+        await command.deleteTripOperationListsByOperationIds(f.manager, ['o1']);
+        expect(f.qb.where).toHaveBeenCalledWith(
+            'operation_id IN (:...operationIds)',
+            { operationIds: ['o1'] },
+        );
+    });
+});
