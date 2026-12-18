@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     buildCancellableRows,
+    dayPatternOf,
     isActiveOn,
     type CalendarRule,
 } from './calendar-rule.js';
@@ -118,5 +119,34 @@ describe('buildCancellableRows', () => {
                 cancelledDates: ['2027-03-21', '2027-03-06', '2027-03-13'],
             }).map((r) => r.date),
         ).toEqual(['2027-03-06', '2027-03-13', '2027-03-21']);
+    });
+});
+
+describe('dayPatternOf', () => {
+    it('月〜金だけ true は weekday', () => {
+        expect(dayPatternOf(weekday)).toBe('weekday');
+    });
+    it('土日だけ true は holiday', () => {
+        expect(dayPatternOf(holiday)).toBe('holiday');
+    });
+    it('全部 false は other', () => {
+        expect(
+            dayPatternOf({
+                ...weekday,
+                monday: false,
+                tuesday: false,
+                wednesday: false,
+                thursday: false,
+                friday: false,
+            }),
+        ).toBe('other');
+    });
+    it('土曜だけ true は other', () => {
+        expect(
+            dayPatternOf({
+                ...holiday,
+                sunday: false,
+            }),
+        ).toBe('other');
     });
 });

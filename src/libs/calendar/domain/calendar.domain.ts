@@ -5,7 +5,9 @@ import { UniqueEntityId } from '../../../core/classes/unique-entity-id.js';
 import type { CalendarKind, OperationMode } from './calendar-kind.js';
 import {
     buildCancellableRows,
+    dayPatternOf,
     isActiveOn,
+    type DayPattern,
     type CalendarDateRow,
     type CalendarRule,
 } from './calendar-rule.js';
@@ -89,6 +91,41 @@ export class RegularCalendar extends Calendar<CalendarProps> {
             );
         }
         return new RegularCalendar(props, id);
+    }
+
+    dayPattern(): DayPattern {
+        return dayPatternOf(this._props.rule);
+    }
+
+    /** 足す日（定期の曜日に合わない日）の exception_type。平日は 2、土休日は 1 */
+    addedDateExceptionType(): 1 | 2 {
+        const pattern = this.dayPattern();
+        if (pattern === 'weekday') return 2;
+        if (pattern === 'holiday') return 1;
+        throw new UseCaseError(
+            '曜日の形が平日でも土休日でもない定期ダイヤには、日付を足せません',
+            { calendarId: this.id.value },
+        );
+    }
+
+    changeStartDate(date: string): void {
+        this.assertPeriod(date, this._props.rule.endDate);
+        this._props.rule.startDate = date;
+    }
+
+    changeEndDate(date: string | null): void {
+        this.assertPeriod(this._props.rule.startDate, date);
+        this._props.rule.endDate = date;
+    }
+
+    private assertPeriod(start: string | null, end: string | null): void {
+        if (start !== null && end !== null && end < start) {
+            throw new UseCaseError('終わりの日が始まりの日より前になります', {
+                calendarId: this.id.value,
+                startDate: start,
+                endDate: end,
+            });
+        }
     }
 
     replaceRows(rows: CalendarDateRow[]): void {
