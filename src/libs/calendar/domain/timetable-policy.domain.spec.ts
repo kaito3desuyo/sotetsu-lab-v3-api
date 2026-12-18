@@ -819,26 +819,109 @@ describe('TimetablePolicy 運用の足す・消す・写す', () => {
         ).toBeDefined();
     });
 
-    it('運用の削除: 割り当てか目撃が残れば拒み、なければ id を返す', () => {
+    const usage = (
+        operationNumber: string,
+        tripOperationListCount = 0,
+        sightingCount = 0,
+    ) => ({
+        operationId: `op-${operationNumber}`,
+        operationNumber,
+        tripOperationListCount,
+        sightingCount,
+    });
+
+    it('定期に運用を足すと operationsToCreate に入る', () => {
         const { weekday, sp } = withOps('append');
-        const base = { specialId: sp.id.value, operationId: 'op-1' };
-        for (const usage of [
-            { tripOperationListCount: 1, sightingCount: 0 },
-            { tripOperationListCount: 0, sightingCount: 2 },
-        ]) {
-            expect(() =>
-                TimetablePolicy.removeOperation(s(weekday, sp), {
-                    ...base,
-                    usage,
-                }),
-            ).toThrow(UseCaseError);
-        }
-        const c = TimetablePolicy.removeOperation(s(weekday, sp), {
-            ...base,
-            usage: { tripOperationListCount: 0, sightingCount: 0 },
+        const c = TimetablePolicy.addRegularOperations(
+            s(weekday, sp, { [weekday.id.value]: ['1'] }),
+            { regularId: weekday.id.value, operationNumbers: ['71', '72K'] },
+        );
+        expect(c.operationsToCreate).toEqual([
+            { calendarId: weekday.id.value, operationNumber: '71' },
+            { calendarId: weekday.id.value, operationNumber: '72K' },
+        ]);
+        expect(c.touchedCalendarIds).toEqual(
+            expect.arrayContaining([weekday.id.value, sp.id.value]),
+        );
+    });
+
+    it('すでにある番号・送った中の重なりは 422', () => {
+        const { weekday, sp } = withOps('append');
+        const snapshot = s(weekday, sp, { [weekday.id.value]: ['1'] });
+        expect(() =>
+            TimetablePolicy.addRegularOperations(snapshot, {
+                regularId: weekday.id.value,
+                operationNumbers: ['1'],
+            }),
+        ).toThrow('同じダイヤの中で運用番号が重なっています: 1');
+        expect(() =>
+            TimetablePolicy.addRegularOperations(snapshot, {
+                regularId: weekday.id.value,
+                operationNumbers: ['2', '2'],
+            }),
+        ).toThrow('同じダイヤの中で運用番号が重なっています: 2');
+    });
+
+    it('子の追加の臨時と同じ番号は 422、置き換えの臨時と同じ番号は通る', () => {
+        const a = withOps('append');
+        expect(() =>
+            TimetablePolicy.addRegularOperations(
+                s(a.weekday, a.sp, { [a.sp.id.value]: ['91K'] }),
+                { regularId: a.weekday.id.value, operationNumbers: ['91K'] },
+            ),
+        ).toThrow(
+            '追加の臨時ダイヤと同じ運用番号は、親の定期ダイヤには足せません: 91K',
+        );
+        const r = withOps('replace');
+        expect(() =>
+            TimetablePolicy.addRegularOperations(
+                s(r.weekday, r.sp, { [r.sp.id.value]: ['91K'] }),
+                { regularId: r.weekday.id.value, operationNumbers: ['91K'] },
+            ),
+        ).not.toThrow();
+    });
+
+    it('removeOperations は 1 つでも使われていれば何も消さずに 422 で、番号が message に入る', () => {
+        const { weekday, sp } = withOps('append');
+        expect(() =>
+            TimetablePolicy.removeOperations(s(weekday, sp), {
+                calendarId: sp.id.value,
+                operations: [usage('71'), usage('72K', 0, 1)],
+            }),
+        ).toThrow('列車か目撃が残っている運用は削除できません: 72K');
+        expect(() =>
+            TimetablePolicy.removeOperations(s(weekday, sp), {
+                calendarId: sp.id.value,
+                operations: [usage('71', 1), usage('72K', 0, 1)],
+            }),
+        ).toThrow('列車か目撃が残っている運用は削除できません: 71, 72K');
+    });
+
+    it('removeOperations は定期でも臨時でも operationIdsToDelete に全部入れる', () => {
+        const { weekday, sp } = withOps('append');
+        const ops = [usage('71'), usage('72K')];
+        const cs = TimetablePolicy.removeOperations(s(weekday, sp), {
+            calendarId: sp.id.value,
+            operations: ops,
         });
-        expect(c.operationIdsToDelete).toEqual(['op-1']);
-        expect(c.touchedCalendarIds).toContain(weekday.id.value);
+        expect(cs.operationIdsToDelete).toEqual(['op-71', 'op-72K']);
+        expect(cs.touchedCalendarIds).toEqual(
+            expect.arrayContaining([sp.id.value, weekday.id.value]),
+        );
+        const cr = TimetablePolicy.removeOperations(s(weekday, sp), {
+            calendarId: weekday.id.value,
+            operations: ops,
+        });
+        expect(cr.operationIdsToDelete).toEqual(['op-71', 'op-72K']);
+        expect(cr.touchedCalendarIds).toEqual(
+            expect.arrayContaining([weekday.id.value, sp.id.value]),
+        );
+        expect(() =>
+            TimetablePolicy.removeOperations(s(weekday, sp), {
+                calendarId: 'nope',
+                operations: ops,
+            }),
+        ).toThrow(UseCaseError);
     });
 
     it('親から写す: replace で運用が空なら指示を返す', () => {

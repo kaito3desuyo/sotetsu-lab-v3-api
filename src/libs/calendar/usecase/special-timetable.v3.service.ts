@@ -242,10 +242,15 @@ export class SpecialTimetableV3Service {
                 manager,
                 operationId,
             );
-            const result = TimetablePolicy.removeOperation(snapshot, {
-                specialId: id,
-                operationId,
-                usage,
+            const result = TimetablePolicy.removeOperations(snapshot, {
+                calendarId: id,
+                operations: [
+                    {
+                        operationId,
+                        operationNumber: operation.operationNumber,
+                        ...usage,
+                    },
+                ],
             });
             await this.#persist(manager, result);
             await this.operationCommand.deleteByIds(

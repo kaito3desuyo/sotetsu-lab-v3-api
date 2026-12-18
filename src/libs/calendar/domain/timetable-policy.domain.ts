@@ -54,6 +54,13 @@ export interface TimetableChanges {
     }[];
 }
 
+export interface OperationUsage {
+    operationId: string;
+    operationNumber: string;
+    tripOperationListCount: number;
+    sightingCount: number;
+}
+
 export interface RevisionOutcome {
     /** 新しい組（weekday・holiday の順） */
     created: RegularCalendar[];
@@ -855,40 +862,99 @@ export class TimetablePolicy {
         };
     }
 
-    /** 臨時の運用を 1 つ消す。その運用が臨時のものかは呼び出し側が確かめる */
-    static removeOperation(
+    /** 定期に運用を足す。運用の id は呼び出し側が振る */
+    static addRegularOperations(
         snapshot: TimetableSnapshot,
-        input: {
-            specialId: string;
-            operationId: string;
-            usage: { tripOperationListCount: number; sightingCount: number };
-        },
+        input: { regularId: string; operationNumbers: string[] },
     ): TimetableChanges {
-        const work = begin(snapshot);
-        const sp = findSpecial(work, input.specialId);
-        if (
-            input.usage.tripOperationListCount > 0 ||
-            input.usage.sightingCount > 0
-        ) {
+        const regular = findRegular(snapshot, input.regularId);
+        const seen = new Set(snapshot.operationNumbers.get(regular.id.value));
+        const dup: string[] = [];
+        for (const n of input.operationNumbers) {
+            if (seen.has(n)) dup.push(n);
+            seen.add(n);
+        }
+        if (dup.length > 0) {
             throw new UseCaseError(
-                '運用の割り当てか目撃が残っている運用は消せません',
-                {
-                    calendarId: input.specialId,
-                    operationId: input.operationId,
-                    ...input.usage,
-                },
+                `同じダイヤの中で運用番号が重なっています: ${[...new Set(dup)].join(', ')}`,
+                { calendarId: input.regularId },
             );
         }
-        const changes = finalize(work, { targetSpecialId: input.specialId });
+        const children = snapshot.specials.filter((s) =>
+            s.props.parentIds.includes(input.regularId),
+        );
+        const clash = new Set(
+            children
+                .filter((s) => s.props.operationMode === 'append')
+                .flatMap(
+                    (s) => snapshot.operationNumbers.get(s.id.value) ?? [],
+                ),
+        );
+        const clashed = input.operationNumbers.filter((n) => clash.has(n));
+        if (clashed.length > 0) {
+            throw new UseCaseError(
+                `追加の臨時ダイヤと同じ運用番号は、親の定期ダイヤには足せません: ${clashed.join(', ')}`,
+                { calendarId: input.regularId },
+            );
+        }
         return {
-            ...changes,
+            saved: [],
+            deleted: [],
+            tripMoves: [],
             touchedCalendarIds: [
                 ...new Set([
-                    ...changes.touchedCalendarIds,
-                    ...sp.props.parentIds,
+                    input.regularId,
+                    ...children.map((s) => s.id.value),
                 ]),
             ],
-            operationIdsToDelete: [input.operationId],
+            operationsToCreate: input.operationNumbers.map((n) => ({
+                calendarId: input.regularId,
+                operationNumber: n,
+            })),
+        };
+    }
+
+    /**
+     * 定期か臨時の運用をまとめて消す。1 つでも列車か目撃が残っていれば何も消さずに断る。
+     * 運用がそのカレンダーのものかは呼び出し側が確かめる
+     */
+    static removeOperations(
+        snapshot: TimetableSnapshot,
+        input: { calendarId: string; operations: OperationUsage[] },
+    ): TimetableChanges {
+        const { calendarId } = input;
+        const regular = snapshot.regulars.find(
+            (r) => r.id.value === calendarId,
+        );
+        const special = regular
+            ? undefined
+            : snapshot.specials.find((s) => s.id.value === calendarId);
+        if (!regular && !special) {
+            throw new UseCaseError(
+                '運用を消せるのは定期ダイヤと臨時ダイヤだけです',
+                { calendarId },
+            );
+        }
+        const used = input.operations.filter(
+            (o) => o.tripOperationListCount > 0 || o.sightingCount > 0,
+        );
+        if (used.length > 0) {
+            throw new UseCaseError(
+                `列車か目撃が残っている運用は削除できません: ${used.map((o) => o.operationNumber).join(', ')}`,
+                { calendarId },
+            );
+        }
+        const related = special
+            ? special.props.parentIds
+            : snapshot.specials
+                  .filter((s) => s.props.parentIds.includes(calendarId))
+                  .map((s) => s.id.value);
+        return {
+            saved: [],
+            deleted: [],
+            tripMoves: [],
+            touchedCalendarIds: [...new Set([calendarId, ...related])],
+            operationIdsToDelete: input.operations.map((o) => o.operationId),
         };
     }
 
