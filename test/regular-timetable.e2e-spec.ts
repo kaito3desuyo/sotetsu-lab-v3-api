@@ -1,0 +1,350 @@
+import { DataSource, QueryRunner } from 'typeorm';
+import { DataSourceConfig } from '../src/core/configs/database.config.js';
+import { UseCaseError } from '../src/core/classes/custom-error.js';
+import { dayPatternOf } from '../src/libs/calendar/domain/calendar-rule.js';
+import { CalendarDateCommand } from '../src/libs/calendar/infrastructure/command/calendar-date.command.js';
+import { CalendarDateModel } from '../src/libs/calendar/infrastructure/models/calendar-date.model.js';
+import { CalendarParentModel } from '../src/libs/calendar/infrastructure/models/calendar-parent.model.js';
+import { CalendarSpecialSettingModel } from '../src/libs/calendar/infrastructure/models/calendar-special-setting.model.js';
+import { CalendarModel } from '../src/libs/calendar/infrastructure/models/calendar.model.js';
+import { CalendarQuery } from '../src/libs/calendar/infrastructure/queries/calendar.query.js';
+import { SpecialTimetableQuery } from '../src/libs/calendar/infrastructure/queries/special-timetable.query.js';
+import { CalendarRepository } from '../src/libs/calendar/infrastructure/repositories/calendar.repository.js';
+import { RegularTimetableV3Service } from '../src/libs/calendar/usecase/regular-timetable.v3.service.js';
+import { SpecialTimetableV3Service } from '../src/libs/calendar/usecase/special-timetable.v3.service.js';
+import { TimetableCommitEffects } from '../src/libs/calendar/usecase/timetable-commit-effects.js';
+import { TimetableSnapshotLoader } from '../src/libs/calendar/usecase/timetable-snapshot.loader.js';
+import { OperationCommand } from '../src/libs/operation/infrastructure/commands/operation.command.js';
+import { TripCalendarCommand } from '../src/libs/trip/infrastructure/commands/trip-calendar.command.js';
+
+// 手元の DB だけで動かす。書き込みはすべてロールバックするトランザクションの中。
+// 手元の写しの今の組は 2026-03-14 始まりで、今日が 2027-03-13 より前であることが前提
+describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
+    const dataSource = new DataSource({ ...DataSourceConfig, logging: false });
+    const repository = new CalendarRepository();
+    const tripCommand = new TripCalendarCommand();
+    const loader = new TimetableSnapshotLoader(repository, tripCommand);
+
+    beforeAll(async () => {
+        await dataSource.initialize();
+    });
+
+    afterAll(async () => {
+        await dataSource.destroy();
+    });
+
+    async function counts(runner?: QueryRunner) {
+        const q = (sql: string) =>
+            (runner ?? dataSource).query(sql) as Promise<{ n: string }[]>;
+        return {
+            calendars: Number(
+                (await q('SELECT count(*) AS n FROM calendars'))[0].n,
+            ),
+            dates: Number(
+                (await q('SELECT count(*) AS n FROM calendar_dates'))[0].n,
+            ),
+            operations: Number(
+                (await q('SELECT count(*) AS n FROM operations'))[0].n,
+            ),
+        };
+    }
+
+    /** ロールバックするトランザクションの中で、2 つの service を組んで流す */
+    async function inRollback(
+        run: (ctx: {
+            runner: QueryRunner;
+            regular: RegularTimetableV3Service;
+            special: SpecialTimetableV3Service;
+            calendarQuery: CalendarQuery;
+            current: { weekdayId: string; holidayId: string };
+            signals: () => number;
+        }) => Promise<void>,
+    ): Promise<void> {
+        const before = await counts();
+        const runner = dataSource.createQueryRunner();
+        await runner.connect();
+        await runner.startTransaction();
+        try {
+            const { manager } = runner;
+            let signals = 0;
+            const cdn = { invalidate: async () => undefined } as never;
+            const shared = { invalidate: async () => undefined } as never;
+            const socket = {
+                send: async () => {
+                    signals += 1;
+                },
+            } as never;
+            const txDataSource = {
+                // 外側のロールバックするトランザクションに乗る
+                transaction: async (cb: (m: typeof manager) => unknown) =>
+                    cb(manager),
+            } as unknown as DataSource;
+            const regular = new RegularTimetableV3Service(
+                txDataSource,
+                repository,
+                loader,
+                tripCommand,
+                new OperationCommand(),
+                new CalendarDateCommand(),
+                new TimetableCommitEffects(cdn, shared, socket),
+            );
+            const special = new SpecialTimetableV3Service(
+                txDataSource,
+                repository,
+                loader,
+                tripCommand,
+                new SpecialTimetableQuery(manager.getRepository(CalendarModel)),
+                cdn,
+                shared,
+                socket,
+                new OperationCommand(),
+            );
+            const calendarQuery = new CalendarQuery(
+                manager.getRepository(CalendarModel),
+                manager.getRepository(CalendarDateModel),
+                manager.getRepository(CalendarParentModel),
+                manager.getRepository(CalendarSpecialSettingModel),
+            );
+            const pair = async (name: string): Promise<string> => {
+                const rows: { id: string }[] = await runner.query(
+                    `SELECT c.id FROM calendars c
+                     WHERE c.calendar_name = $1 AND c.end_date IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM calendar_parents p WHERE p.calendar_id = c.id)
+                       AND NOT EXISTS (SELECT 1 FROM calendar_special_settings s WHERE s.calendar_id = c.id)
+                       AND NOT EXISTS (SELECT 1 FROM calendar_cancellation_sources x WHERE x.cancellable_calendar_id = c.id)
+                     ORDER BY c.start_date DESC LIMIT 1`,
+                    [name],
+                );
+                return rows[0].id;
+            };
+            await run({
+                runner,
+                regular,
+                special,
+                calendarQuery,
+                current: {
+                    weekdayId: await pair('平日ダイヤ'),
+                    holidayId: await pair('土休日ダイヤ'),
+                },
+                signals: () => signals,
+            });
+        } finally {
+            await runner.rollbackTransaction();
+            await runner.release();
+        }
+        expect(await counts()).toEqual(before);
+    }
+
+    async function endDateOf(runner: QueryRunner, id: string) {
+        const rows: { e: string | null }[] = await runner.query(
+            'SELECT end_date::text AS e FROM calendars WHERE id = $1',
+            [id],
+        );
+        return rows[0].e;
+    }
+
+    async function startDateOf(runner: QueryRunner, id: string) {
+        const rows: { s: string }[] = await runner.query(
+            'SELECT start_date::text AS s FROM calendars WHERE id = $1',
+            [id],
+        );
+        return rows[0].s;
+    }
+
+    async function operationCount(runner: QueryRunner, id: string) {
+        const rows: { n: string }[] = await runner.query(
+            'SELECT count(*) AS n FROM operations WHERE calendar_id = $1',
+            [id],
+        );
+        return Number(rows[0].n);
+    }
+
+    it('2027-03-13 の改正を作る（最後にロールバック）', async () => {
+        await inRollback(
+            async ({ runner, regular, calendarQuery, current, signals }) => {
+                const started = Date.now();
+                const result = await regular.createRevision({
+                    startDate: '2027-03-13',
+                    copyOperations: true,
+                    copyHolidays: true,
+                });
+                const elapsed = Date.now() - started;
+                // Lambda のタイムアウトは 3 秒。それに収まるかの目安
+                console.log(`改正を作るのにかかった時間: ${elapsed}ms`);
+
+                const [wk, hd] = result.created;
+                expect(wk.dayPattern).toBe('weekday');
+                expect(hd.dayPattern).toBe('holiday');
+                expect(wk.operationCount).toBe(105);
+                expect(hd.operationCount).toBe(94);
+                expect(await operationCount(runner, wk.calendarId)).toBe(105);
+                expect(await operationCount(runner, hd.calendarId)).toBe(94);
+                expect(result.ended.map((e) => e.calendarId)).toEqual([
+                    current.weekdayId,
+                    current.holidayId,
+                ]);
+                expect(await endDateOf(runner, current.weekdayId)).toBe(
+                    '2027-03-12',
+                );
+                expect(await endDateOf(runner, current.holidayId)).toBe(
+                    '2027-03-12',
+                );
+
+                for (const created of [wk.calendarId, hd.calendarId]) {
+                    const old =
+                        created === wk.calendarId
+                            ? current.weekdayId
+                            : current.holidayId;
+                    const rows: { date: string; memo: string | null }[] =
+                        await runner.query(
+                            `SELECT date::text AS date, memo FROM calendar_dates
+                             WHERE calendar_id = $1 ORDER BY date`,
+                            [created],
+                        );
+                    expect(rows).toHaveLength(15);
+                    const oldRows: { date: string; memo: string | null }[] =
+                        await runner.query(
+                            `SELECT date::text AS date, memo FROM calendar_dates
+                             WHERE calendar_id = $1 AND date >= '2027-03-13' ORDER BY date`,
+                            [old],
+                        );
+                    expect(rows).toEqual(oldRows);
+                    expect(rows.some((r) => r.memo !== null)).toBe(true);
+                }
+
+                const countsByPattern = async (date: string) => {
+                    const active = (
+                        await calendarQuery.findManyActiveBySpecificDate({
+                            date,
+                        })
+                    ).filter((a) => a.kind === 'regular');
+                    const byPattern: Record<string, string[]> = {};
+                    for (const a of active) {
+                        const p = dayPatternOf(a);
+                        (byPattern[p] ??= []).push(a.id);
+                    }
+                    return byPattern;
+                };
+                const before = await countsByPattern('2027-03-12');
+                const after = await countsByPattern('2027-03-13');
+                for (const ids of [
+                    ...Object.values(before),
+                    ...Object.values(after),
+                ]) {
+                    expect(ids.length).toBeLessThanOrEqual(1);
+                }
+                expect(
+                    Object.values(before)
+                        .flat()
+                        .every((id) =>
+                            [current.weekdayId, current.holidayId].includes(id),
+                        ),
+                ).toBe(true);
+                expect(
+                    Object.values(after)
+                        .flat()
+                        .every((id) =>
+                            [wk.calendarId, hd.calendarId].includes(id),
+                        ),
+                ).toBe(true);
+                expect(Object.values(before).flat().length).toBeGreaterThan(0);
+                expect(Object.values(after).flat().length).toBeGreaterThan(0);
+                expect(signals()).toBe(1);
+            },
+        );
+    });
+
+    it('作ってから取り消すと元に戻る（最後にロールバック）', async () => {
+        await inRollback(async ({ runner, regular, current, signals }) => {
+            const before = await counts(runner);
+            await regular.createRevision({
+                startDate: '2027-03-13',
+                copyOperations: true,
+                copyHolidays: true,
+            });
+            expect(await counts(runner)).not.toEqual(before);
+
+            await regular.cancelRevision('2027-03-13');
+
+            expect(await counts(runner)).toEqual(before);
+            expect(await endDateOf(runner, current.weekdayId)).toBeNull();
+            expect(await endDateOf(runner, current.holidayId)).toBeNull();
+            expect(signals()).toBe(2);
+        });
+    });
+
+    it('作ってから 2027-03-20 へ動かす（最後にロールバック）', async () => {
+        await inRollback(async ({ runner, regular, current }) => {
+            const created = await regular.createRevision({
+                startDate: '2027-03-13',
+                copyOperations: true,
+                copyHolidays: true,
+            });
+            const moved = await regular.moveRevision('2027-03-13', {
+                startDate: '2027-03-20',
+            });
+
+            expect(await endDateOf(runner, current.weekdayId)).toBe(
+                '2027-03-19',
+            );
+            expect(await endDateOf(runner, current.holidayId)).toBe(
+                '2027-03-19',
+            );
+            for (const c of created.created) {
+                expect(await startDateOf(runner, c.calendarId)).toBe(
+                    '2027-03-20',
+                );
+            }
+            expect(moved.created.map((c) => c.operationCount)).toEqual([
+                105, 94,
+            ]);
+        });
+    });
+
+    it('今の組だけを親にした臨時が 2027-03-15 を走るなら 422 で、何も書かれない', async () => {
+        await inRollback(async ({ runner, regular, special, current }) => {
+            await special.create({
+                calendarName: 'TEST 臨時',
+                parentCalendarIds: [current.weekdayId],
+                operationMode: 'append',
+                operatingDates: ['2027-03-15'],
+            });
+            const before = await counts(runner);
+
+            await expect(
+                regular.createRevision({
+                    startDate: '2027-03-13',
+                    copyOperations: true,
+                    copyHolidays: true,
+                }),
+            ).rejects.toBeInstanceOf(UseCaseError);
+
+            expect(await counts(runner)).toEqual(before);
+            expect(await endDateOf(runner, current.weekdayId)).toBeNull();
+            expect(await endDateOf(runner, current.holidayId)).toBeNull();
+        });
+    });
+
+    it('取り消す組を親にした臨時があれば 422', async () => {
+        await inRollback(async ({ runner, regular, special }) => {
+            const created = await regular.createRevision({
+                startDate: '2027-03-13',
+                copyOperations: false,
+                copyHolidays: false,
+            });
+            await special.create({
+                calendarName: 'TEST 臨時',
+                parentCalendarIds: [created.created[0].calendarId],
+                operationMode: 'append',
+                operatingDates: ['2027-03-16'],
+            });
+            const before = await counts(runner);
+
+            await expect(
+                regular.cancelRevision('2027-03-13'),
+            ).rejects.toBeInstanceOf(UseCaseError);
+
+            expect(await counts(runner)).toEqual(before);
+        });
+    });
+});

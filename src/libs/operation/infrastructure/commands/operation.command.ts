@@ -170,6 +170,20 @@ export class OperationCommand {
         return new Set(rows.map((r) => r.tripId));
     }
 
+    /** 渡した運用に載っている trip_operation_lists の数 */
+    async countTripOperationListsByOperationIds(
+        manager: EntityManager,
+        operationIds: string[],
+    ): Promise<number> {
+        if (operationIds.length === 0) {
+            return 0;
+        }
+        return manager
+            .createQueryBuilder(TripOperationListModel, 'l')
+            .where('l.operationId IN (:...operationIds)', { operationIds })
+            .getCount();
+    }
+
     /** その運用に残っている trip_operation_lists と目撃の数 */
     async countUsage(
         manager: EntityManager,

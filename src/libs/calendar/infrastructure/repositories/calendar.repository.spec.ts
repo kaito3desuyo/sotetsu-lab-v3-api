@@ -300,3 +300,39 @@ describe('CalendarRepository.save', () => {
         ).rejects.toBeInstanceOf(UnexpectedError);
     });
 });
+
+describe('CalendarRepository.findRegulars', () => {
+    it('findRegulars は臨時と運休日つきを返さない', async () => {
+        const { manager, queries } = fakeManager({
+            calendars: [
+                calendarRow(REGULAR_ID, '土休日ダイヤ'),
+                calendarRow(SPECIAL_ID, '花博臨'),
+                calendarRow(CANCELLABLE_ID, '土休日ダイヤ（運休）'),
+            ],
+            parents: [
+                { calendarId: SPECIAL_ID, parentCalendarId: REGULAR_ID },
+                { calendarId: CANCELLABLE_ID, parentCalendarId: REGULAR_ID },
+            ],
+            settings: [{ calendarId: SPECIAL_ID, operationMode: 'append' }],
+            sources: [
+                {
+                    cancellableCalendarId: CANCELLABLE_ID,
+                    specialCalendarId: SPECIAL_ID,
+                },
+            ],
+        });
+
+        const regulars = await new CalendarRepository().findRegulars(manager);
+
+        // 子の行を持つカレンダーは、NOT EXISTS で SQL の側で除く。読んだあとの型でも除く
+        const first = queries[0];
+        expect(first.target).toBe(CalendarModel);
+        expect(first.lock).toBeNull();
+        const sql = first.wheres.map((w) => w.sql).join(' ');
+        expect(sql).toContain('NOT EXISTS');
+        expect(sql).toContain('calendar_parents');
+        expect(sql).toContain('calendar_special_settings');
+        expect(regulars.map((r) => r.id.value)).toEqual([REGULAR_ID]);
+        expect(regulars[0]).toBeInstanceOf(RegularCalendar);
+    });
+});

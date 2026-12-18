@@ -151,6 +151,31 @@ export class CalendarRepository {
         });
     }
 
+    /**
+     * 定期のカレンダー（親も special の設定も持たないもの）を、ロックなしで全部読む。
+     * 改正の口が今の組と前の組を決めるために使う。臨時と運休日つきは NOT EXISTS で除く
+     */
+    async findRegulars(manager: EntityManager): Promise<RegularCalendar[]> {
+        const rows = await manager
+            .createQueryBuilder(CalendarModel, 'c')
+            .select('c.id')
+            .where(
+                'NOT EXISTS (SELECT 1 FROM calendar_parents cp WHERE cp.calendar_id = c.id)',
+            )
+            .andWhere(
+                'NOT EXISTS (SELECT 1 FROM calendar_special_settings cs WHERE cs.calendar_id = c.id)',
+            )
+            .orderBy('c.id', 'ASC')
+            .getMany();
+        const calendars = await this.findManyByIds(
+            manager,
+            rows.map((r) => r.id),
+        );
+        return calendars.filter(
+            (c): c is RegularCalendar => c instanceof RegularCalendar,
+        );
+    }
+
     /** その定期を親に持つ臨時と運休日つき */
     async findChildren(
         manager: EntityManager,

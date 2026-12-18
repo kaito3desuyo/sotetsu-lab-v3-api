@@ -30,6 +30,11 @@ import { CreateSpecialTimetableDto } from '../usecase/dtos/create-special-timeta
 import { ReplacedTripsDto } from '../usecase/dtos/replaced-trips.dto.js';
 import { SpecialTimetableDetailsDto } from '../usecase/dtos/special-timetable-details.dto.js';
 import { UpdateSpecialTimetableDto } from '../usecase/dtos/update-special-timetable.dto.js';
+import { CreateRevisionDto } from '../usecase/dtos/create-revision.dto.js';
+import { MoveRevisionDto } from '../usecase/dtos/move-revision.dto.js';
+import { RevisionResultDto } from '../usecase/dtos/revision-result.dto.js';
+import { RevisionStartDateParam } from '../usecase/params/revision-start-date.param.js';
+import { RegularTimetableV3Service } from '../usecase/regular-timetable.v3.service.js';
 import { CalendarFindManyQuery } from '../usecase/params/calendar-find-many.query.js';
 import { CalendarIdParam } from '../usecase/params/calendar-id.param.js';
 import { SpecialTimetableOperationIdParam } from '../usecase/params/special-timetable-operation-id.param.js';
@@ -43,6 +48,7 @@ export class CalendarV3Controller {
     constructor(
         private readonly calendarV3Service: CalendarV3Service,
         private readonly specialTimetableV3Service: SpecialTimetableV3Service,
+        private readonly regularTimetableV3Service: RegularTimetableV3Service,
     ) {}
 
     /**
@@ -101,6 +107,38 @@ export class CalendarV3Controller {
         return this.calendarV3Service.findManyActiveBySpecificDate({
             date: query.date,
         });
+    }
+
+    /** 定期ダイヤの改正を作る（平日・土休日の新しい 2 行）。`/:id` より前に書く */
+    @Post('/revisions')
+    @RBAC(Role.MANAGER)
+    async postRevision(
+        @Body() body: CreateRevisionDto,
+    ): Promise<RevisionResultDto> {
+        return this.regularTimetableV3Service.createRevision(body);
+    }
+
+    /** 改正の始まりの日を動かす */
+    @Patch('/revisions/:startDate')
+    @RBAC(Role.MANAGER)
+    async patchRevision(
+        @Param() param: RevisionStartDateParam,
+        @Body() body: MoveRevisionDto,
+    ): Promise<RevisionResultDto> {
+        return this.regularTimetableV3Service.moveRevision(
+            param.startDate,
+            body,
+        );
+    }
+
+    /** まだ始まっていない改正を取り消す */
+    @Delete('/revisions/:startDate')
+    @RBAC(Role.MANAGER)
+    @HttpCode(HttpStatus.NO_CONTENT)
+    async deleteRevision(
+        @Param() param: RevisionStartDateParam,
+    ): Promise<void> {
+        await this.regularTimetableV3Service.cancelRevision(param.startDate);
     }
 
     /** `fields` で返す列を選べる（docs/adr/0010-v3-include-and-fields.md） */

@@ -47,4 +47,59 @@ export class CalendarDateCommand {
             .andWhere('date = :date', { date: key.date })
             .execute();
     }
+
+    /**
+     * 呼び出し側のトランザクションの中で、メモをまとめて書く。
+     * memo の値ごとに 1 本の UPDATE（祝日のメモは同じ値が多いので、行ごとに往復しない）
+     */
+    async setMemos(
+        manager: EntityManager,
+        calendarId: string,
+        items: { date: string; memo: string }[],
+    ): Promise<void> {
+        const byMemo = new Map<string, string[]>();
+        for (const { date, memo } of items) {
+            const dates = byMemo.get(memo) ?? [];
+            dates.push(date);
+            byMemo.set(memo, dates);
+        }
+        for (const [memo, dates] of byMemo) {
+            await manager
+                .createQueryBuilder()
+                .update(CalendarDateModel)
+                .set({ memo })
+                .where('calendar_id = :calendarId', { calendarId })
+                .andWhere('date IN (:...dates)', { dates })
+                .execute();
+        }
+    }
+
+    /** 元のカレンダーの行を 1 本で読み、memo がある日の分を写し先に書く */
+    async copyMemos(
+        manager: EntityManager,
+        input: {
+            fromCalendarId: string;
+            toCalendarId: string;
+            dates: string[];
+        },
+    ): Promise<void> {
+        if (input.dates.length === 0) {
+            return;
+        }
+        const rows = await manager
+            .createQueryBuilder(CalendarDateModel, 'cd')
+            .where('cd.calendarId = :calendarId', {
+                calendarId: input.fromCalendarId,
+            })
+            .andWhere('cd.date IN (:...dates)', { dates: input.dates })
+            .andWhere('cd.memo IS NOT NULL')
+            .getMany();
+        await this.setMemos(
+            manager,
+            input.toCalendarId,
+            rows.flatMap((r) =>
+                r.memo === null ? [] : [{ date: r.date, memo: r.memo }],
+            ),
+        );
+    }
 }

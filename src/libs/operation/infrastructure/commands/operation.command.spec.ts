@@ -93,4 +93,19 @@ describe('OperationCommand（臨時を消すための口）', () => {
             { operationIds: ['o1'] },
         );
     });
+    it('countTripOperationListsByOperationIds は trip_operation_lists の数を返し、空なら問い合わせない', async () => {
+        const f = fakeManager();
+        await expect(
+            command.countTripOperationListsByOperationIds(f.manager, ['o1']),
+        ).resolves.toBe(3);
+        expect(f.qb.where).toHaveBeenCalledWith(
+            'l.operationId IN (:...operationIds)',
+            { operationIds: ['o1'] },
+        );
+        const empty = fakeManager();
+        await expect(
+            command.countTripOperationListsByOperationIds(empty.manager, []),
+        ).resolves.toBe(0);
+        expect(empty.raw.createQueryBuilder).not.toHaveBeenCalled();
+    });
 });
