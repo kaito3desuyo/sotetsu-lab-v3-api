@@ -66,11 +66,15 @@ export function alignHolidays(input: {
     const view = (r: HolidaySourceRow | undefined): HolidayRowView | null =>
         r ? { calendarDateId: r.calendarDateId, exceptionType: r.exceptionType, memo: r.memo } : null;
 
-    return [...dates].sort().map((date) => {
+    const entries: HolidayEntry[] = [];
+    for (const date of [...dates].sort()) {
         const w = pickCalendar(input.calendars, 'weekday', date);
         const h = pickCalendar(input.calendars, 'holiday', date);
         const wRow = w ? input.rows.find((r) => r.calendarId === w.id && r.date === date) : undefined;
         const hRow = h ? input.rows.find((r) => r.calendarId === h.id && r.date === date) : undefined;
+
+        // 選ばれたカレンダーに行が 1 つも無い日（期間が重なって外れた古いほうだけに行がある日）は出さない
+        if (!wRow && !hRow) continue;
 
         let status: HolidayStatus;
         if (!w || !h) status = 'no-pair';
@@ -79,7 +83,7 @@ export function alignHolidays(input: {
         else if (wRow && hRow && wRow.exceptionType === 2 && hRow.exceptionType === 1) status = 'aligned';
         else status = 'type-mismatch';
 
-        return {
+        entries.push({
             date,
             memo: wRow?.memo ?? hRow?.memo ?? null,
             status,
@@ -87,6 +91,7 @@ export function alignHolidays(input: {
             holidayCalendarId: h?.id ?? null,
             weekdayRow: view(wRow),
             holidayRow: view(hRow),
-        };
-    });
+        });
+    }
+    return entries;
 }

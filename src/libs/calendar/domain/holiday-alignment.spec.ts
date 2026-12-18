@@ -88,10 +88,20 @@ describe('alignHolidays', () => {
         const W2 = { ...W, id: 'W2', startDate: '2027-01-01' };
         const r = alignHolidays({
             calendars: [W, W2, H],
-            rows: [row('W2', '2027-05-01', 2), row('W', '2027-04-01', 2)],
+            rows: [row('W2', '2027-05-01', 2), row('W2', '2027-04-01', 2)],
             ...range,
         });
         expect(r.map((e) => e.date)).toEqual(['2027-04-01', '2027-05-01']);
         expect(r[0].weekdayCalendarId).toBe('W2');
+    });
+
+    it('選ばれなかった古いカレンダーにだけ行がある日は出さない', () => {
+        const W2 = { ...W, id: 'W2', startDate: '2027-01-01' };
+        const r = alignHolidays({
+            calendars: [W, W2, H],
+            rows: [row('W', '2027-04-01', 2)],
+            ...range,
+        });
+        expect(r).toEqual([]);
     });
 });
