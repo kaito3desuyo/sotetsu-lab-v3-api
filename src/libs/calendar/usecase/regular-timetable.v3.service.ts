@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
 import { DataSource, EntityManager } from 'typeorm';
+import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import { getBaseDate } from '../../../core/utils/datetime.js';
 import { OperationCommand } from '../../operation/infrastructure/commands/operation.command.js';
@@ -50,6 +51,9 @@ function datesBetween(a: string, b: string): string[] {
     }
     return dates;
 }
+
+/** 改正の日を 1 回で動かせる幅（日数）。読む日の数がこれで決まる */
+const MAX_MOVE_DAYS = 366;
 
 /**
  * 定期ダイヤの改正（平日・土休日の組）の書き込み。どれも 1 トランザクションで、
@@ -118,6 +122,17 @@ export class RegularTimetableV3Service {
         startDate: string,
         dto: MoveRevisionDto,
     ): Promise<RevisionResultDto> {
+        const gapDays = Math.abs(
+            (new Date(`${dto.startDate}T00:00:00Z`).getTime() -
+                new Date(`${startDate}T00:00:00Z`).getTime()) /
+                86_400_000,
+        );
+        if (gapDays > MAX_MOVE_DAYS) {
+            throw new UseCaseError('改正の日は 1 年より大きく動かせません', {
+                from: startDate,
+                to: dto.startDate,
+            });
+        }
         const { changes, revision, operationCounts } =
             await this.dataSource.transaction(async (manager) => {
                 await lockTimetableWrites(manager);

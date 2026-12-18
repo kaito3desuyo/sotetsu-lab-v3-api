@@ -343,6 +343,19 @@ describe('RegularTimetableV3Service', () => {
             expect(deps.socket.send).not.toHaveBeenCalled();
         });
 
+        it('moveRevision は動かす幅が 366 日を超えたら load の前に 422、366 日までは通る', async () => {
+            await expect(
+                service.moveRevision('2099-03-13', { startDate: '2100-03-15' }),
+            ).rejects.toBeInstanceOf(UseCaseError);
+            expect(deps.loader.load).not.toHaveBeenCalled();
+            expect(deps.socket.send).not.toHaveBeenCalled();
+
+            await expect(
+                service.moveRevision('2099-03-13', { startDate: '2100-03-14' }),
+            ).resolves.toBeDefined();
+            expect(deps.loader.load).toHaveBeenCalledTimes(1);
+        });
+
         it('moveRevision は from〜to の日を load に渡し、operationCount は snapshot の運用番号の数', async () => {
             const result = await service.moveRevision('2099-03-13', {
                 startDate: '2099-03-15',
