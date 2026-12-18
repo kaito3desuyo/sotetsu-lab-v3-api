@@ -932,3 +932,412 @@ describe('TimetablePolicy 運用の足す・消す・写す', () => {
         ).not.toThrow();
     });
 });
+
+// ---- ダイヤ改正 ----
+const TODAY = '2026-12-18';
+
+const revReg = (
+    name: string,
+    days: 'weekday' | 'holiday' | 'other',
+    startDate: string,
+    endDate: string | null,
+    rows: { date: string; exceptionType: 1 | 2 }[] = [],
+) => {
+    const w = days === 'weekday';
+    const o = days === 'other';
+    return RegularCalendar.reconstruct(
+        {
+            serviceId: 'svc-1',
+            calendarName: name,
+            rule: {
+                sunday: o ? true : !w,
+                monday: o ? true : w,
+                tuesday: w,
+                wednesday: w,
+                thursday: w,
+                friday: w,
+                saturday: o ? false : !w,
+                startDate,
+                endDate,
+            },
+            rows,
+        },
+        new UniqueEntityId(),
+    );
+};
+
+const revSetup = (
+    wRows: { date: string; exceptionType: 1 | 2 }[] = [],
+    hRows: { date: string; exceptionType: 1 | 2 }[] = [],
+) => {
+    const W = revReg('平日', 'weekday', '2026-03-14', null, wRows);
+    const H = revReg('土休日', 'holiday', '2026-03-14', null, hRows);
+    return { W, H };
+};
+
+const createInput = (
+    W: RegularCalendar,
+    H: RegularCalendar,
+    over: Partial<{
+        startDate: string;
+        copyOperations: boolean;
+        copyHolidays: boolean;
+    }> = {},
+) => ({
+    currentIds: { weekdayId: W.id.value, holidayId: H.id.value },
+    startDate: '2027-03-13',
+    today: TODAY,
+    copyOperations: true,
+    copyHolidays: true,
+    ...over,
+});
+
+describe('TimetablePolicy.createRevision', () => {
+    it('新しい 2 行を作り、今の組の end_date を前日にする', () => {
+        const { W, H } = revSetup();
+        const { changes, revision } = TimetablePolicy.createRevision(
+            snap({ regulars: [W, H] }),
+            createInput(W, H),
+        );
+        expect(revision.created).toHaveLength(2);
+        for (const c of revision.created) {
+            expect(c.props.rule.startDate).toBe('2027-03-13');
+            expect(c.props.rule.endDate).toBeNull();
+        }
+        expect(revision.created.map((c) => c.props.calendarName)).toEqual([
+            '平日',
+            '土休日',
+        ]);
+        expect(revision.created[0].dayPattern()).toBe('weekday');
+        expect(revision.created[1].dayPattern()).toBe('holiday');
+        expect(revision.ended.map((c) => c.props.rule.endDate)).toEqual([
+            '2027-03-12',
+            '2027-03-12',
+        ]);
+        expect(changes.saved).toHaveLength(4);
+    });
+
+    it('運用番号を全部写す（100 も）', () => {
+        const { W, H } = revSetup();
+        const snapshot = snap({
+            regulars: [W, H],
+            operationNumbers: new Map([[W.id.value, ['71', '100']]]),
+        });
+        const { changes, revision } = TimetablePolicy.createRevision(
+            snapshot,
+            createInput(W, H),
+        );
+        const newW = revision.created[0].id.value;
+        expect(changes.operationsToCreate).toEqual([
+            { calendarId: newW, operationNumber: '71' },
+            { calendarId: newW, operationNumber: '100' },
+        ]);
+        // 1 回目で W・H の end_date が動いたので、作り直して渡す
+        const { W: W2, H: H2 } = revSetup();
+        const off = TimetablePolicy.createRevision(
+            snap({
+                regulars: [W2, H2],
+                operationNumbers: new Map([[W2.id.value, ['71', '100']]]),
+            }),
+            createInput(W2, H2, { copyOperations: false }),
+        );
+        expect(off.changes.operationsToCreate ?? []).toEqual([]);
+    });
+
+    it('startDate 以後の祝日を同じ type で写す', () => {
+        const { W, H } = revSetup([
+            { date: '2027-03-12', exceptionType: 2 },
+            { date: '2027-03-13', exceptionType: 2 },
+            { date: '2027-03-22', exceptionType: 2 },
+        ]);
+        const { changes, revision } = TimetablePolicy.createRevision(
+            snap({ regulars: [W, H] }),
+            createInput(W, H),
+        );
+        expect(revision.created[0].props.rows).toEqual([
+            { date: '2027-03-13', exceptionType: 2 },
+            { date: '2027-03-22', exceptionType: 2 },
+        ]);
+        expect(revision.copiedHolidayDates).toEqual([
+            '2027-03-13',
+            '2027-03-22',
+        ]);
+        expect(changes.calendarDateMemoCopies).toEqual([
+            {
+                fromCalendarId: W.id.value,
+                toCalendarId: revision.created[0].id.value,
+                dates: ['2027-03-13', '2027-03-22'],
+            },
+        ]);
+    });
+
+    it('copyHolidays が false なら写さない', () => {
+        const { W, H } = revSetup([{ date: '2027-03-22', exceptionType: 2 }]);
+        const { changes, revision } = TimetablePolicy.createRevision(
+            snap({ regulars: [W, H] }),
+            createInput(W, H, { copyHolidays: false }),
+        );
+        expect(revision.created[0].props.rows).toEqual([]);
+        expect(revision.copiedHolidayDates).toEqual([]);
+        expect(changes.calendarDateMemoCopies ?? []).toEqual([]);
+    });
+
+    it('始まりの日が今日以前・今の組の start_date 以前・end_date が入っていれば 422', () => {
+        const { W, H } = revSetup();
+        const run = (s: RegularCalendar[], startDate: string) =>
+            TimetablePolicy.createRevision(
+                snap({ regulars: s }),
+                createInput(s[0], s[1], { startDate }),
+            );
+        expect(() => run([W, H], '2026-12-18')).toThrow(UseCaseError);
+        const old = revSetup();
+        expect(() => run([old.W, old.H], '2026-03-14')).toThrow(UseCaseError);
+        const ended = revReg('平日', 'weekday', '2026-03-14', '2027-12-31');
+        const h2 = revReg('土休日', 'holiday', '2026-03-14', null);
+        expect(() => run([ended, h2], '2027-03-13')).toThrow(UseCaseError);
+    });
+
+    it('改正をまたぐ臨時があれば 422', () => {
+        const { W, H } = revSetup();
+        const sp = makeSpecial([W], ['2027-03-15']);
+        expect(() =>
+            TimetablePolicy.createRevision(
+                snap({ regulars: [W, H], specials: [sp] }),
+                createInput(W, H),
+            ),
+        ).toThrow('どの親の定期も有効でない日は運転日にできません');
+    });
+
+    it('子の運休日つきの end_date と、子の臨時の期間が新しい終わりの日になる', () => {
+        const { W, H } = revSetup();
+        const sp = makeSpecial([W, H], ['2027-03-01']);
+        const sp2 = makeSpecial([W], ['2027-03-02'], 'append', '別');
+        const cancellable = CancellableCalendar.createFor(W, [sp2]);
+        const tripId = 'trip-1';
+        const { changes } = TimetablePolicy.createRevision(
+            snap({
+                regulars: [W, H],
+                specials: [sp, sp2],
+                cancellables: [cancellable],
+                tripCalendarIds: new Map([[tripId, cancellable.id.value]]),
+            }),
+            createInput(W, H),
+        );
+        expect(cancellable.props.rule.endDate).toBe('2027-03-12');
+        expect(sp.props.rule.endDate).toBe('2027-03-12');
+        for (const c of [cancellable, sp, sp2]) {
+            expect(changes.saved).toContain(c);
+            expect(changes.touchedCalendarIds).toContain(c.id.value);
+        }
+    });
+
+    it('other の定期には触らない', () => {
+        const { W, H } = revSetup();
+        const o = revReg('その他', 'other', '2026-03-14', null);
+        const { changes } = TimetablePolicy.createRevision(
+            snap({ regulars: [W, H, o] }),
+            createInput(W, H),
+        );
+        expect(changes.saved).not.toContain(o);
+        expect(changes.deleted).not.toContain(o);
+    });
+});
+
+describe('TimetablePolicy.moveRevision', () => {
+    const pairs = (
+        prevWRows: { date: string; exceptionType: 1 | 2 }[] = [],
+        newWRows: { date: string; exceptionType: 1 | 2 }[] = [],
+    ) => {
+        const pW = revReg(
+            '平日',
+            'weekday',
+            '2023-03-18',
+            '2027-03-12',
+            prevWRows,
+        );
+        const pH = revReg('土休日', 'holiday', '2023-03-18', '2027-03-12');
+        const nW = revReg('平日', 'weekday', '2027-03-13', null, newWRows);
+        const nH = revReg('土休日', 'holiday', '2027-03-13', null);
+        return { pW, pH, nW, nH };
+    };
+    const moveInput = (
+        p: ReturnType<typeof pairs>,
+        from: string,
+        to: string,
+        today = TODAY,
+    ) => ({
+        latestIds: { weekdayId: p.nW.id.value, holidayId: p.nH.id.value },
+        previousIds: { weekdayId: p.pW.id.value, holidayId: p.pH.id.value },
+        from,
+        to,
+        today,
+    });
+    const all = (p: ReturnType<typeof pairs>) => [p.pW, p.pH, p.nW, p.nH];
+
+    it('後ろへ動かすと、新しい組の start_date と前の組の end_date が一緒に動く', () => {
+        const p = pairs([], [{ date: '2027-03-15', exceptionType: 2 }]);
+        const { revision } = TimetablePolicy.moveRevision(
+            snap({ regulars: all(p) }),
+            moveInput(p, '2027-03-13', '2027-03-20'),
+        );
+        expect(revision.created[0].props.rule.startDate).toBe('2027-03-20');
+        expect(revision.ended[0].props.rule.endDate).toBe('2027-03-19');
+        expect(revision.created[0].props.rows).toEqual([
+            { date: '2027-03-15', exceptionType: 2 },
+        ]);
+        expect(revision.created).toEqual([p.nW, p.nH]);
+        expect(revision.ended).toEqual([p.pW, p.pH]);
+    });
+
+    it('前へ動かすと、新しく入った日の祝日を前の組から写す', () => {
+        const p = pairs([{ date: '2027-03-08', exceptionType: 2 }]);
+        const { changes, revision } = TimetablePolicy.moveRevision(
+            snap({ regulars: all(p) }),
+            moveInput(p, '2027-03-13', '2027-03-06'),
+        );
+        expect(revision.created[0].props.rows).toEqual([
+            { date: '2027-03-08', exceptionType: 2 },
+        ]);
+        expect(revision.copiedHolidayDates).toEqual(['2027-03-08']);
+        expect(changes.calendarDateMemoCopies).toEqual([
+            {
+                fromCalendarId: p.pW.id.value,
+                toCalendarId: p.nW.id.value,
+                dates: ['2027-03-08'],
+            },
+        ]);
+        expect(p.nW.props.rule.startDate).toBe('2027-03-06');
+        expect(p.pW.props.rule.endDate).toBe('2027-03-05');
+    });
+
+    it('新しい組にその日の行があれば写さない', () => {
+        const p = pairs(
+            [{ date: '2027-03-08', exceptionType: 2 }],
+            [{ date: '2027-03-08', exceptionType: 2 }],
+        );
+        const { changes, revision } = TimetablePolicy.moveRevision(
+            snap({ regulars: all(p) }),
+            moveInput(p, '2027-03-13', '2027-03-06'),
+        );
+        expect(revision.created[0].props.rows).toHaveLength(1);
+        expect(revision.copiedHolidayDates).toEqual([]);
+        expect(changes.calendarDateMemoCopies ?? []).toEqual([]);
+    });
+
+    it('from か to が今日以前、to が前の組の start_date 以前、to が from と同じなら 422', () => {
+        const run = (from: string, to: string, today = TODAY) => {
+            const p = pairs();
+            return () =>
+                TimetablePolicy.moveRevision(
+                    snap({ regulars: all(p) }),
+                    moveInput(p, from, to, today),
+                );
+        };
+        expect(run('2027-03-13', '2026-12-18')).toThrow(UseCaseError);
+        expect(run('2027-03-13', '2027-03-20', '2027-03-13')).toThrow(
+            UseCaseError,
+        );
+        expect(run('2027-03-13', '2023-03-18')).toThrow(UseCaseError);
+        expect(run('2027-03-13', '2027-03-13')).toThrow(UseCaseError);
+    });
+});
+
+describe('TimetablePolicy.cancelRevision', () => {
+    const base = () => {
+        const pW = revReg('平日', 'weekday', '2023-03-18', '2027-03-12');
+        const pH = revReg('土休日', 'holiday', '2023-03-18', '2027-03-12');
+        const nW = revReg('平日', 'weekday', '2027-03-13', null);
+        const nH = revReg('土休日', 'holiday', '2027-03-13', null);
+        return { pW, pH, nW, nH };
+    };
+    const input = (
+        p: ReturnType<typeof base>,
+        over: {
+            startDate?: string;
+            usage?: Partial<{
+                tripCount: number;
+                tripOperationListCount: number;
+                sightingCount: number;
+            }>;
+        } = {},
+    ) => ({
+        latestIds: { weekdayId: p.nW.id.value, holidayId: p.nH.id.value },
+        previousIds: { weekdayId: p.pW.id.value, holidayId: p.pH.id.value },
+        startDate: over.startDate ?? '2027-03-13',
+        today: TODAY,
+        usage: {
+            tripCount: 0,
+            tripOperationListCount: 0,
+            sightingCount: 0,
+            ...over.usage,
+        },
+    });
+
+    it('2 行を deleted に入れ、前の組の end_date を null に戻す', () => {
+        const p = base();
+        const changes = TimetablePolicy.cancelRevision(
+            snap({ regulars: [p.pW, p.pH, p.nW, p.nH] }),
+            input(p),
+        );
+        expect(changes.deleted).toEqual([p.nW, p.nH]);
+        expect(p.pW.props.rule.endDate).toBeNull();
+        expect(p.pH.props.rule.endDate).toBeNull();
+        expect(changes.saved).toEqual([p.pW, p.pH]);
+        expect(changes.touchedCalendarIds).toContain(p.nW.id.value);
+    });
+
+    it('列車・子・目撃・運用の割り当てがあれば 422', () => {
+        const expectReject = (
+            usage: Partial<{
+                tripCount: number;
+                tripOperationListCount: number;
+                sightingCount: number;
+            }>,
+            extra: Partial<TimetableSnapshot> = {},
+        ) => {
+            const p = base();
+            expect(() =>
+                TimetablePolicy.cancelRevision(
+                    snap({ regulars: [p.pW, p.pH, p.nW, p.nH], ...extra }),
+                    input(p, { usage }),
+                ),
+            ).toThrow(UseCaseError);
+        };
+        expectReject({ tripCount: 1 });
+        expectReject({ sightingCount: 1 });
+        expectReject({ tripOperationListCount: 1 });
+        const p = base();
+        const sp = makeSpecial([p.nW], ['2027-03-22']);
+        expect(() =>
+            TimetablePolicy.cancelRevision(
+                snap({
+                    regulars: [p.pW, p.pH, p.nW, p.nH],
+                    specials: [sp],
+                }),
+                input(p),
+            ),
+        ).toThrow(UseCaseError);
+        const q = base();
+        const sp2 = makeSpecial([q.nW], ['2027-03-22']);
+        const cc = CancellableCalendar.createFor(q.nW, [sp2]);
+        expect(() =>
+            TimetablePolicy.cancelRevision(
+                snap({
+                    regulars: [q.pW, q.pH, q.nW, q.nH],
+                    cancellables: [cc],
+                }),
+                input(q),
+            ),
+        ).toThrow(UseCaseError);
+    });
+
+    it('startDate が今日以前なら 422', () => {
+        const p = base();
+        expect(() =>
+            TimetablePolicy.cancelRevision(
+                snap({ regulars: [p.pW, p.pH, p.nW, p.nH] }),
+                input(p, { startDate: '2026-12-18' }),
+            ),
+        ).toThrow(UseCaseError);
+    });
+});
