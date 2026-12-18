@@ -464,6 +464,107 @@ function sortedUnique(dates: Iterable<string>): string[] {
     return [...new Set(dates)].sort();
 }
 
+function dateList(dates: readonly string[]): string {
+    return sortedUnique(dates).join(', ');
+}
+
+function rejectDates(message: string, dates: string[], ctx: object): never {
+    throw new UseCaseError(`${message}: ${dateList(dates)}`, {
+        ...ctx,
+        dates: sortedUnique(dates),
+    });
+}
+
+/** 日付をまとめて足す・消す（定期の行と臨時の運転日）。どれか 1 つでも断れば何も変えない */
+function changeDates(
+    snapshot: TimetableSnapshot,
+    input: { calendarId: string; dates: string[] },
+    mode: 'add' | 'remove',
+): TimetableChanges {
+    const { calendarId, dates } = input;
+    const ctx = { calendarId };
+    const work = begin(snapshot);
+    const regular = snapshot.regulars.find((r) => r.id.value === calendarId);
+    const special = regular ? undefined : work.specials.get(calendarId);
+    if (!regular && !special) {
+        throw new UseCaseError(
+            '日付を書けるのは定期ダイヤと臨時ダイヤだけです',
+            ctx,
+        );
+    }
+    const dup = dates.filter((d, i) => dates.indexOf(d) !== i);
+    if (dup.length > 0) rejectDates('同じ日付が重なっています', dup, ctx);
+
+    const have = new Set(
+        regular
+            ? regular.props.rows.map((r) => r.date)
+            : (special as SpecialCalendar).props.operatingDates,
+    );
+    if (mode === 'add') {
+        const exists = dates.filter((d) => have.has(d));
+        if (exists.length > 0) {
+            rejectDates('すでに日付があります', exists, ctx);
+        }
+    } else {
+        const missing = dates.filter((d) => !have.has(d));
+        if (missing.length > 0) {
+            rejectDates('日付がありません', missing, ctx);
+        }
+    }
+
+    if (regular) {
+        // 先に type を決める（other の定期はここで 422）
+        const type = regular.addedDateExceptionType();
+        if (mode === 'add') {
+            const { startDate, endDate } = regular.props.rule;
+            const outside = dates.filter(
+                (d) =>
+                    (startDate !== null && d < startDate) ||
+                    (endDate !== null && d > endDate),
+            );
+            if (outside.length > 0) {
+                rejectDates('ダイヤの期間の外の日付です', outside, ctx);
+            }
+            regular.replaceRows(
+                [
+                    ...regular.props.rows,
+                    ...dates.map((date) => ({ date, exceptionType: type })),
+                ].sort((a, b) =>
+                    a.date < b.date ? -1 : a.date > b.date ? 1 : 0,
+                ),
+            );
+        } else {
+            const drop = new Set(dates);
+            regular.replaceRows(
+                regular.props.rows.filter((r) => !drop.has(r.date)),
+            );
+        }
+        return finalize(work, { targetSpecialId: null });
+    }
+
+    const sp = special as SpecialCalendar;
+    const next =
+        mode === 'add'
+            ? [...sp.props.operatingDates, ...dates]
+            : sp.props.operatingDates.filter((d) => !dates.includes(d));
+    if (next.length === 0) {
+        throw new UseCaseError(
+            '運転日をすべては外せません。臨時ダイヤを消してください',
+            ctx,
+        );
+    }
+    sp.update({
+        operatingDates: next,
+        parents: sp.props.parentIds.map((id) => findRegular(snapshot, id)),
+    });
+    assertNoCrossModeClash(
+        snapshot,
+        sp,
+        snapshot.operationNumbers.get(calendarId) ?? [],
+    );
+    return finalize(work, { targetSpecialId: calendarId });
+}
+
 /** 組を親に持つ臨時の期間を、親から計算し直す（spec 7.15） */
 function recomputeSpecialPeriods(
     work: Work,
@@ -668,6 +769,22 @@ export class TimetablePolicy {
         const work = begin(snapshot);
         findRegular(snapshot, regularId).replaceRows(rows);
         return finalize(work, { targetSpecialId: null });
+    }
+
+    /** 定期の行か臨時の運転日に、日付をまとめて足す（定期は type を API が決める） */
+    static addDates(
+        snapshot: TimetableSnapshot,
+        input: { calendarId: string; dates: string[] },
+    ): TimetableChanges {
+        return changeDates(snapshot, input, 'add');
+    }
+
+    /** 定期の行か臨時の運転日から、日付をまとめて消す */
+    static removeDates(
+        snapshot: TimetableSnapshot,
+        input: { calendarId: string; dates: string[] },
+    ): TimetableChanges {
+        return changeDates(snapshot, input, 'remove');
     }
 
     /** 臨時に運用を足す。運用の id は呼び出し側が振る */

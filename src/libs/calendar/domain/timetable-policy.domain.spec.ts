@@ -1341,3 +1341,273 @@ describe('TimetablePolicy.cancelRevision', () => {
         ).toThrow(UseCaseError);
     });
 });
+
+describe('TimetablePolicy.addDates・removeDates', () => {
+    const regularWith = (
+        days: 'weekday' | 'holiday',
+        rows: { date: string; exceptionType: 1 | 2 }[] = [],
+        startDate: string | null = null,
+        endDate: string | null = null,
+    ) =>
+        RegularCalendar.reconstruct(
+            {
+                serviceId: 'svc-1',
+                calendarName: days === 'weekday' ? '平日' : '土休日',
+                rule: rule(days, startDate, endDate),
+                rows,
+            },
+            new UniqueEntityId(),
+        );
+    const rowsOf = (c: {
+        props: { rows: readonly { date: string; exceptionType: number }[] };
+    }) => c.props.rows.map((r) => [r.date, r.exceptionType]);
+
+    it('weekday には type2、holiday と臨時には type1 で足す', () => {
+        const fresh = () => {
+            const w = regularWith('weekday');
+            const h = regularWith('holiday');
+            const s = makeSpecial([w], ['2027-03-22']);
+            return { w, h, s, base: snap({ regulars: [w, h], specials: [s] }) };
+        };
+        const a = fresh();
+        const cw = TimetablePolicy.addDates(a.base, {
+            calendarId: a.w.id.value,
+            dates: ['2027-03-24'],
+        });
+        expect(cw.saved).toContain(a.w);
+        expect(rowsOf(a.w)).toEqual([['2027-03-24', 2]]);
+        const b = fresh();
+        const ch = TimetablePolicy.addDates(b.base, {
+            calendarId: b.h.id.value,
+            dates: ['2027-03-24'],
+        });
+        expect(ch.saved).toContain(b.h);
+        expect(rowsOf(b.h)).toEqual([['2027-03-24', 1]]);
+        const c = fresh();
+        const cs = TimetablePolicy.addDates(c.base, {
+            calendarId: c.s.id.value,
+            dates: ['2027-03-23'],
+        });
+        expect(cs.saved).toContain(c.s);
+        expect(rowsOf(c.s)).toEqual([
+            ['2027-03-22', 1],
+            ['2027-03-23', 1],
+        ]);
+    });
+
+    it('other の定期は 422', () => {
+        const o = RegularCalendar.reconstruct(
+            {
+                serviceId: 'svc-1',
+                calendarName: '他',
+                rule: { ...rule('weekday'), monday: false },
+                rows: [],
+            },
+            new UniqueEntityId(),
+        );
+        expect(() =>
+            TimetablePolicy.addDates(snap({ regulars: [o] }), {
+                calendarId: o.id.value,
+                dates: ['2027-03-23'],
+            }),
+        ).toThrow(UseCaseError);
+    });
+
+    it('どちらでもないカレンダーは 422', () => {
+        const w = regularWith('weekday');
+        expect(() =>
+            TimetablePolicy.addDates(snap({ regulars: [w] }), {
+                calendarId: 'nothing',
+                dates: ['2027-03-23'],
+            }),
+        ).toThrow('日付を書けるのは定期ダイヤと臨時ダイヤだけです');
+    });
+
+    it('重なり・すでにある日・期間の外は 422 で、当たった日付が message に入る', () => {
+        const w = regularWith(
+            'weekday',
+            [{ date: '2028-02-11', exceptionType: 2 }],
+            '2028-01-01',
+            '2028-12-31',
+        );
+        const base = snap({ regulars: [w] });
+        const id = w.id.value;
+        expect(() =>
+            TimetablePolicy.addDates(base, {
+                calendarId: id,
+                dates: ['2028-01-10', '2028-02-11'],
+            }),
+        ).toThrow('すでに日付があります: 2028-02-11');
+        expect(rowsOf(w)).toEqual([['2028-02-11', 2]]);
+        expect(() =>
+            TimetablePolicy.addDates(base, {
+                calendarId: id,
+                dates: ['2028-01-10', '2028-01-10', '2028-01-12', '2028-01-12'],
+            }),
+        ).toThrow('同じ日付が重なっています: 2028-01-10, 2028-01-12');
+        expect(() =>
+            TimetablePolicy.addDates(base, {
+                calendarId: id,
+                dates: ['2027-12-31', '2029-01-01', '2028-03-01'],
+            }),
+        ).toThrow('ダイヤの期間の外の日付です: 2027-12-31, 2029-01-01');
+        expect(rowsOf(w)).toEqual([['2028-02-11', 2]]);
+    });
+
+    it('remove で無い日は 422', () => {
+        const w = regularWith('weekday', [
+            { date: '2028-02-11', exceptionType: 2 },
+        ]);
+        expect(() =>
+            TimetablePolicy.removeDates(snap({ regulars: [w] }), {
+                calendarId: w.id.value,
+                dates: ['2028-02-11', '2028-02-12'],
+            }),
+        ).toThrow('日付がありません: 2028-02-12');
+        expect(rowsOf(w)).toEqual([['2028-02-11', 2]]);
+    });
+
+    it('定期の remove は行を外して saved に入れる', () => {
+        const w = regularWith('weekday', [
+            { date: '2028-02-11', exceptionType: 2 },
+            { date: '2028-02-12', exceptionType: 2 },
+        ]);
+        const c = TimetablePolicy.removeDates(snap({ regulars: [w] }), {
+            calendarId: w.id.value,
+            dates: ['2028-02-11'],
+        });
+        expect(c.saved).toContain(w);
+        expect(rowsOf(w)).toEqual([['2028-02-12', 2]]);
+    });
+
+    it('臨時の運転日を外すと、結んだ運休日つきの type2 からも外れる', () => {
+        const h = regularWith('holiday');
+        const s = makeSpecial([h], ['2027-03-20', '2027-03-21'], 'replace');
+        const cancel = CancellableCalendar.createFor(h, [s]);
+        expect(cancel.props.rows.map((r) => r.date)).toContain('2027-03-21');
+        const changes = TimetablePolicy.removeDates(
+            snap({
+                regulars: [h],
+                specials: [s],
+                cancellables: [cancel],
+                tripCalendarIds: new Map([['t1', cancel.id.value]]),
+            }),
+            { calendarId: s.id.value, dates: ['2027-03-21'] },
+        );
+        expect(cancel.props.rows.map((r) => r.date)).not.toContain(
+            '2027-03-21',
+        );
+        expect(cancel.props.rows.map((r) => r.date)).toContain('2027-03-20');
+        expect(changes.saved).toContain(cancel);
+    });
+
+    it('平日ダイヤに運休日を先に足すと、両方を親にした臨時の運転日が 422', () => {
+        const w = regularWith('weekday');
+        const h = regularWith('holiday');
+        const s = makeSpecial([w, h], ['2028-01-10']);
+        expect(() =>
+            TimetablePolicy.addDates(
+                snap({ regulars: [w, h], specials: [s] }),
+                { calendarId: w.id.value, dates: ['2028-01-10'] },
+            ),
+        ).toThrow('どの親の定期も有効でない日は運転日にできません');
+    });
+
+    it('土休日ダイヤを先に足すと通り、そのあと平日ダイヤに足しても通る', () => {
+        const w = regularWith('weekday');
+        const h = regularWith('holiday');
+        const s = makeSpecial([w, h], ['2028-01-10']);
+        expect(() =>
+            TimetablePolicy.addDates(
+                snap({ regulars: [w, h], specials: [s] }),
+                { calendarId: h.id.value, dates: ['2028-01-10'] },
+            ),
+        ).not.toThrow();
+        const w2 = regularWith('weekday');
+        const h2 = regularWith('holiday', [
+            { date: '2028-01-10', exceptionType: 1 },
+        ]);
+        const s2 = makeSpecial([w2, h2], ['2028-01-10']);
+        expect(() =>
+            TimetablePolicy.addDates(
+                snap({ regulars: [w2, h2], specials: [s2] }),
+                { calendarId: w2.id.value, dates: ['2028-01-10'] },
+            ),
+        ).not.toThrow();
+    });
+
+    it('臨時の運転日を足して、同じ日に置き換えが 2 つ・追加どうしの番号の重なり・追加と置き換えの番号の重なりになれば 422', () => {
+        const w = regularWith('weekday');
+        // 置き換えが 2 つ
+        const r1 = makeSpecial([w], ['2027-03-22'], 'replace', 'R1');
+        const r2 = makeSpecial([w], ['2027-03-23'], 'replace', 'R2');
+        expect(() =>
+            TimetablePolicy.addDates(
+                snap({ regulars: [w], specials: [r1, r2] }),
+                { calendarId: r2.id.value, dates: ['2027-03-22'] },
+            ),
+        ).toThrow('同じ日に置き換えの臨時を 2 つ有効にはできません');
+        // 追加どうし
+        const a1 = makeSpecial([w], ['2027-03-22'], 'append', 'A1');
+        const a2 = makeSpecial([w], ['2027-03-23'], 'append', 'A2');
+        expect(() =>
+            TimetablePolicy.addDates(
+                snap({
+                    regulars: [w],
+                    specials: [a1, a2],
+                    operationNumbers: new Map([
+                        [a1.id.value, ['91K']],
+                        [a2.id.value, ['91K']],
+                    ]),
+                }),
+                { calendarId: a2.id.value, dates: ['2027-03-22'] },
+            ),
+        ).toThrow('同じ日に同じ運用番号の臨時が重なっています');
+        // 追加と置き換え
+        const r3 = makeSpecial([w], ['2027-03-22'], 'replace', 'R3');
+        const a3 = makeSpecial([w], ['2027-03-23'], 'append', 'A3');
+        expect(() =>
+            TimetablePolicy.addDates(
+                snap({
+                    regulars: [w],
+                    specials: [r3, a3],
+                    operationNumbers: new Map([
+                        [r3.id.value, ['91K']],
+                        [a3.id.value, ['91K']],
+                    ]),
+                }),
+                { calendarId: a3.id.value, dates: ['2027-03-22'] },
+            ),
+        ).toThrow('追加と置き換えの臨時で運用番号が重なっています');
+    });
+
+    it('臨時の運転日を全部外すと 422', () => {
+        const w = regularWith('weekday');
+        const s = makeSpecial([w], ['2027-03-22']);
+        expect(() =>
+            TimetablePolicy.removeDates(
+                snap({ regulars: [w], specials: [s] }),
+                { calendarId: s.id.value, dates: ['2027-03-22'] },
+            ),
+        ).toThrow('運転日をすべては外せません。臨時ダイヤを消してください');
+        expect(s.props.operatingDates).toEqual(['2027-03-22']);
+    });
+
+    it('touchedCalendarIds に、そのカレンダー・親・子の運休日つきが入る', () => {
+        const w = regularWith('weekday');
+        const s = makeSpecial([w], ['2027-03-22'], 'replace');
+        const cancel = CancellableCalendar.createFor(w, [s]);
+        const changes = TimetablePolicy.addDates(
+            snap({
+                regulars: [w],
+                specials: [s],
+                cancellables: [cancel],
+                tripCalendarIds: new Map([['t1', cancel.id.value]]),
+            }),
+            { calendarId: s.id.value, dates: ['2027-03-23'] },
+        );
+        expect(changes.touchedCalendarIds).toEqual(
+            expect.arrayContaining([s.id.value, w.id.value, cancel.id.value]),
+        );
+    });
+});
