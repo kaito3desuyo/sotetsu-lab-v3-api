@@ -10,8 +10,10 @@ import {
     Post,
     Put,
     Query,
+    Res,
     UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { AuthGuard } from '../../../core/modules/auth/auth.guard.js';
 import { CACHE_CONTROL } from '../../../core/modules/cache-control/cache-control.constants.js';
 import { CacheControl } from '../../../core/modules/cache-control/cache-control.decorator.js';
@@ -35,6 +37,9 @@ import { CreateSpecialTimetableDto } from '../usecase/dtos/create-special-timeta
 import { ReplacedTripsDto } from '../usecase/dtos/replaced-trips.dto.js';
 import { SpecialTimetableDetailsDto } from '../usecase/dtos/special-timetable-details.dto.js';
 import { UpdateSpecialTimetableDto } from '../usecase/dtos/update-special-timetable.dto.js';
+import { RegularTimetableDto } from '../usecase/dtos/regular-timetable.dto.js';
+import type { HolidayDto } from '../usecase/dtos/holiday.dto.js';
+import { HolidayFindManyQuery } from '../usecase/params/holiday-find-many.query.js';
 import { CreateRevisionDto } from '../usecase/dtos/create-revision.dto.js';
 import { MoveRevisionDto } from '../usecase/dtos/move-revision.dto.js';
 import { RevisionResultDto } from '../usecase/dtos/revision-result.dto.js';
@@ -61,20 +66,28 @@ export class CalendarV3Controller {
 
     /**
      * `fields` で返す列を選べる（docs/adr/0010-v3-include-and-fields.md）。
-     * `kind=special` なら臨時ダイヤの一覧（`parentCalendarId` でその定期を親に持つ臨時だけ）を返す
+     * `kind=special` なら臨時ダイヤの一覧（`parentCalendarId` でその定期を親に持つ臨時だけ）を返す。
+     * `kind=regular` なら定期ダイヤの一覧（`serviceName`・`include`・`fields` は見ない）。
+     * 改正の書き込みがすぐ見えるよう、この場合だけ Cache-Control を no-store にする
      */
     @Get('/')
     @CacheControl(CACHE_CONTROL.MASTER)
     async findMany(
         @Query() query: CalendarFindManyQuery,
-        @Query('serviceName') serviceName?: string,
-        @Query('include') include?: unknown,
-        @Query('fields') fields?: unknown,
+        @Query('serviceName') serviceName: string | undefined,
+        @Query('include') include: unknown,
+        @Query('fields') fields: unknown,
+        @Res({ passthrough: true }) res: Response,
     ): Promise<
         | CalendarDetailsDto[]
         | Record<string, unknown>[]
         | SpecialTimetableDetailsDto[]
+        | RegularTimetableDto[]
     > {
+        if (query.kind === 'regular') {
+            res.locals.cacheControl = CACHE_CONTROL.REALTIME;
+            return this.calendarV3Service.findManyRegular();
+        }
         if (query.kind === 'special') {
             return this.specialTimetableV3Service.findMany({
                 parentCalendarId: query.parentCalendarId,
@@ -87,6 +100,18 @@ export class CalendarV3Controller {
         });
 
         return result;
+    }
+
+    /** 平日ダイヤと土休日ダイヤの祝日を日ごとに突き合わせた一覧。`/:id` より前に書く */
+    @Get('/holidays')
+    @CacheControl(CACHE_CONTROL.REALTIME)
+    async findHolidays(
+        @Query() query: HolidayFindManyQuery,
+    ): Promise<HolidayDto[]> {
+        return this.calendarV3Service.findHolidays({
+            from: query.from,
+            to: query.to,
+        });
     }
 
     /** `fields` で返す列を選べる（docs/adr/0010-v3-include-and-fields.md） */

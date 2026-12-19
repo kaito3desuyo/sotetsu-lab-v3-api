@@ -3,7 +3,9 @@ import {
     Get,
     INestApplication,
     NotFoundException,
+    Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -52,6 +54,21 @@ class DummyController {
         return { id: BigInt(1) };
     }
 
+    @Get('locals')
+    @CacheControl(CACHE_CONTROL.MASTER)
+    locals(@Res({ passthrough: true }) res: Response): string[] {
+        // handler の中（interceptor が onHeaders を登録した後）で入れる
+        res.locals.cacheControl = CACHE_CONTROL.REALTIME;
+        return ['ok'];
+    }
+
+    @Get('locals-broken')
+    @CacheControl(CACHE_CONTROL.MASTER)
+    localsBroken(@Res({ passthrough: true }) res: Response): string[] {
+        res.locals.cacheControl = CACHE_CONTROL.REALTIME;
+        throw new NotFoundException();
+    }
+
     @Get('plain')
     plain(): string[] {
         return ['ok'];
@@ -87,6 +104,20 @@ describe('CacheControlInterceptor', () => {
 
         expect(res.status).toBe(200);
         expect(res.headers['cache-control']).toBe('private, max-age=3600');
+    });
+
+    it('res.locals.cacheControl があればそれを書く（メタデータより優先。handler が後から入れた値も読む）', async () => {
+        const res = await request(app.getHttpServer()).get('/locals');
+
+        expect(res.status).toBe(200);
+        expect(res.headers['cache-control']).toBe('no-store');
+    });
+
+    it('res.locals.cacheControl があっても、成功でない返答には付けない', async () => {
+        const res = await request(app.getHttpServer()).get('/locals-broken');
+
+        expect(res.status).toBe(404);
+        expect(res.headers['cache-control']).toBeUndefined();
     });
 
     it('@CacheControl の無い handler には付けない', async () => {

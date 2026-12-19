@@ -3,10 +3,15 @@ import { parseFieldsOnly } from '../../../core/utils/selection/parse-selection.j
 import { serializeSelection } from '../../../core/utils/selection/serialize-selection.js';
 import type { CalendarKind } from '../domain/calendar-kind.js';
 import { SpecialTimetableQuery } from '../infrastructure/queries/special-timetable.query.js';
+import {
+    alignHolidays,
+    type HolidayEntry,
+} from '../domain/holiday-alignment.js';
 import { CalendarQuery } from '../infrastructure/queries/calendar.query.js';
 import { CALENDAR_SELECTION_TREE } from './calendar-selection.js';
 import { ActiveCalendarDto } from './dtos/active-calendar.dto.js';
 import { CalendarDetailsDto } from './dtos/calendar-details.dto.js';
+import type { RegularTimetableDto } from './dtos/regular-timetable.dto.js';
 import type { SpecialTimetableDetailsDto } from './dtos/special-timetable-details.dto.js';
 
 /** `GET /:id` の応答。種類（kind）を足し、臨時なら臨時ダイヤの詳細も足す（足すだけで、既存の項目は変えない） */
@@ -107,5 +112,22 @@ export class CalendarV3Service {
         return this.calendarQuery.findManyActiveBySpecificDate({
             date: params.date,
         });
+    }
+
+    /** 定期ダイヤの一覧（曜日の形・運用と列車の数・子の id つき） */
+    async findManyRegular(): Promise<RegularTimetableDto[]> {
+        return this.calendarQuery.findManyRegular();
+    }
+
+    /** 平日・土休日ダイヤの祝日を、from〜to の日ごとに突き合わせる */
+    async findHolidays(params: {
+        from: string;
+        to: string;
+    }): Promise<HolidayEntry[]> {
+        const { from, to } = params;
+        const { calendars, rows } = await this.calendarQuery.findHolidaySources(
+            { from, to },
+        );
+        return alignHolidays({ calendars, rows, from, to });
     }
 }

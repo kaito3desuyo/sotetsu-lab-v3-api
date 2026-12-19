@@ -9,6 +9,7 @@ import { CalendarSpecialSettingModel } from '../src/libs/calendar/infrastructure
 import { CalendarModel } from '../src/libs/calendar/infrastructure/models/calendar.model.js';
 import { CalendarQuery } from '../src/libs/calendar/infrastructure/queries/calendar.query.js';
 import { SpecialTimetableQuery } from '../src/libs/calendar/infrastructure/queries/special-timetable.query.js';
+import { CalendarV3Service } from '../src/libs/calendar/usecase/calendar.v3.service.js';
 import { CalendarRepository } from '../src/libs/calendar/infrastructure/repositories/calendar.repository.js';
 import { CalendarDatesV3Service } from '../src/libs/calendar/usecase/calendar-dates.v3.service.js';
 import { RegularTimetableV3Service } from '../src/libs/calendar/usecase/regular-timetable.v3.service.js';
@@ -551,5 +552,84 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
         });
         expect(await countOf('operation_sightings')).toBe(sightingsBefore);
         expect(await countOf('formations')).toBe(formationsBefore);
+    });
+
+    it('改正を作ると、kind=regular に 2 行増え、祝日の一覧の 2027-03-22 が aligned で weekdayCalendarId が新しい平日の行（最後にロールバック）', async () => {
+        await inRollback(async ({ runner, regular, calendarQuery }) => {
+            const service = new CalendarV3Service(
+                calendarQuery,
+                new SpecialTimetableQuery(
+                    runner.manager.getRepository(CalendarModel),
+                ),
+            );
+            const before = await service.findManyRegular();
+            const result = await regular.createRevision({
+                startDate: '2027-03-13',
+                copyOperations: true,
+                copyHolidays: true,
+            });
+            const after = await service.findManyRegular();
+            expect(after).toHaveLength(before.length + 2);
+
+            const [wk, hd] = result.created;
+            const wkRow = after.find((c) => c.id === wk.calendarId);
+            const hdRow = after.find((c) => c.id === hd.calendarId);
+            expect(wkRow).toMatchObject({
+                dayPattern: 'weekday',
+                operationCount: 105,
+                childCalendarIds: [],
+            });
+            expect(hdRow).toMatchObject({
+                dayPattern: 'holiday',
+                operationCount: 94,
+            });
+            expect(typeof wkRow?.tripCount).toBe('number');
+            // 臨時・運休日つきは含まない
+            expect(
+                after.every((c) =>
+                    ['weekday', 'holiday', 'other'].includes(c.dayPattern),
+                ),
+            ).toBe(true);
+            const starts = after.map((c) => c.startDate);
+            expect([...starts].sort()).toEqual(starts);
+
+            const holidays = await service.findHolidays({
+                from: '2027-03-01',
+                to: '2027-03-31',
+            });
+            const entry = holidays.find((h) => h.date === '2027-03-22');
+            expect(entry).toMatchObject({
+                status: 'aligned',
+                weekdayCalendarId: wk.calendarId,
+                holidayCalendarId: hd.calendarId,
+            });
+        });
+    });
+
+    it('平日ダイヤだけに足した日は weekday-only として出る（最後にロールバック）', async () => {
+        await inRollback(async ({ runner, calendarQuery, current }) => {
+            const service = new CalendarV3Service(
+                calendarQuery,
+                new SpecialTimetableQuery(
+                    runner.manager.getRepository(CalendarModel),
+                ),
+            );
+            await runner.query(
+                `INSERT INTO calendar_dates (calendar_id, date, exception_type, memo)
+                 VALUES ($1, '2027-02-10', 2, 'e2e')`,
+                [current.weekdayId],
+            );
+            const holidays = await service.findHolidays({
+                from: '2027-02-10',
+                to: '2027-02-10',
+            });
+            expect(holidays).toHaveLength(1);
+            expect(holidays[0]).toMatchObject({
+                date: '2027-02-10',
+                status: 'weekday-only',
+                weekdayCalendarId: current.weekdayId,
+                holidayRow: null,
+            });
+        });
     });
 });

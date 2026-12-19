@@ -34,6 +34,8 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
     let app: NestExpressApplication;
     const calendarService = {
         findMany: vi.fn(),
+        findManyRegular: vi.fn(),
+        findHolidays: vi.fn(),
         findOne: vi.fn(),
     };
     const service = {
@@ -150,12 +152,65 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         );
     });
 
-    it('GET /?kind は special 以外・parentCalendarId は uuid でなければ 422', async () => {
-        for (const q of ['kind=regular', 'kind=special&parentCalendarId=x']) {
+    it('GET /?kind は special・regular 以外・parentCalendarId は uuid でなければ 422', async () => {
+        for (const q of ['kind=foo', 'kind=special&parentCalendarId=x']) {
             expect(
                 (await request(app.getHttpServer()).get(`/?${q}`)).status,
             ).toBe(status);
         }
+    });
+
+    it('GET /?kind=regular は findManyRegular を返し、Cache-Control が no-store', async () => {
+        const body = [{ id: 'r1', dayPattern: 'weekday' }];
+        calendarService.findManyRegular.mockResolvedValue(body);
+        const res = await request(app.getHttpServer()).get(
+            '/?kind=regular&serviceName=x&fields[calendar]=name',
+        );
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual(body);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(calendarService.findManyRegular).toHaveBeenCalledWith();
+        expect(calendarService.findMany).not.toHaveBeenCalled();
+    });
+
+    it('GET / と ?kind=special は private, max-age=3600 のまま', async () => {
+        calendarService.findMany.mockResolvedValue([]);
+        service.findMany.mockResolvedValue([]);
+        for (const q of ['/', `/?kind=special&parentCalendarId=${PARENT}`]) {
+            const res = await request(app.getHttpServer()).get(q);
+            expect(res.status).toBe(200);
+            expect(res.headers['cache-control']).toBe('private, max-age=3600');
+        }
+    });
+
+    it('GET /holidays は from・to が必須で、3 年を超えると 422、/:id に取られない', async () => {
+        const body = [{ date: '2027-03-22', status: 'aligned' }];
+        calendarService.findHolidays.mockResolvedValue(body);
+        const ok = await request(app.getHttpServer()).get(
+            '/holidays?from=2027-01-01&to=2027-12-31',
+        );
+        expect(ok.status).toBe(200);
+        expect(ok.body).toEqual(body);
+        expect(ok.headers['cache-control']).toBe('no-store');
+        expect(calendarService.findHolidays).toHaveBeenCalledWith({
+            from: '2027-01-01',
+            to: '2027-12-31',
+        });
+        expect(calendarService.findOne).not.toHaveBeenCalled();
+
+        calendarService.findHolidays.mockClear();
+        for (const q of [
+            '',
+            '?from=2027-01-01',
+            '?to=2027-12-31',
+            '?from=2027-01-01&to=2030-01-01',
+            '?from=2027-12-31&to=2027-01-01',
+            '?from=2027-1-1&to=2027-12-31',
+        ]) {
+            const res = await request(app.getHttpServer()).get(`/holidays${q}`);
+            expect(res.status).toBe(status);
+        }
+        expect(calendarService.findHolidays).not.toHaveBeenCalled();
     });
 
     it('GET /:id は calendar の 1 件（/active より後ろで取り違えない）', async () => {

@@ -3,6 +3,12 @@ import { InjectRepository } from '@nestjs/typeorm';
 import dayjs from 'dayjs';
 import { getDayOfWeek } from '../../../../core/utils/day-of-week.js';
 import { Repository, type SelectQueryBuilder } from 'typeorm';
+import { dayPatternOf } from '../../domain/calendar-rule.js';
+import type {
+    HolidaySourceCalendar,
+    HolidaySourceRow,
+} from '../../domain/holiday-alignment.js';
+import { RegularTimetableDto } from '../../usecase/dtos/regular-timetable.dto.js';
 import { CalendarDetailsDto } from '../../usecase/dtos/calendar-details.dto.js';
 import {
     CalendarDtoBuilder,
@@ -94,6 +100,145 @@ export class CalendarQuery {
 
         const models = await qb.getMany();
         return CalendarsDtoBuilder.buildFromModel(models);
+    }
+
+    /**
+     * 定期ダイヤの一覧（臨時・運休日つきは含まない）。並びは findManyByServiceName と同じ。
+     * 運用の数・列車の数・子（臨時と運休日つき）の id を足す
+     */
+    async findManyRegular(): Promise<RegularTimetableDto[]> {
+        const models = await this.calendarRepository
+            .createQueryBuilder('calendar')
+            .select('calendar')
+            .where((qb) => this.notExistsSubQuery(qb, CalendarParentModel))
+            .andWhere((qb) =>
+                this.notExistsSubQuery(qb, CalendarSpecialSettingModel),
+            )
+            .orderBy('calendar.startDate', 'ASC')
+            .addOrderBy('calendar.monday', 'DESC')
+            .addOrderBy('calendar.id', 'ASC')
+            .getMany();
+        if (models.length === 0) {
+            return [];
+        }
+        const ids = models.map((m) => m.id);
+
+        const [operationRows, tripRows, childRows] = await Promise.all([
+            this.calendarRepository.manager
+                .createQueryBuilder()
+                .select('o.calendar_id', 'id')
+                .addSelect('count(*)', 'n')
+                .from('operations', 'o')
+                .where('o.calendar_id IN (:...ids)', { ids })
+                .groupBy('o.calendar_id')
+                .getRawMany<{ id: string; n: string }>(),
+            this.calendarRepository.manager
+                .createQueryBuilder()
+                .select('t.calendar_id', 'id')
+                .addSelect('count(*)', 'n')
+                .from('trips', 't')
+                .where('t.calendar_id IN (:...ids)', { ids })
+                .groupBy('t.calendar_id')
+                .getRawMany<{ id: string; n: string }>(),
+            this.calendarParentRepository
+                .createQueryBuilder('parent')
+                .select('parent.parent_calendar_id', 'parentId')
+                .addSelect('parent.calendar_id', 'id')
+                .where('parent.parent_calendar_id IN (:...ids)', { ids })
+                .getRawMany<{ parentId: string; id: string }>(),
+        ]);
+
+        const operations = new Map(
+            operationRows.map((r) => [r.id, Number(r.n)]),
+        );
+        const trips = new Map(tripRows.map((r) => [r.id, Number(r.n)]));
+        const children = new Map<string, string[]>();
+        for (const r of childRows) {
+            const list = children.get(r.parentId) ?? [];
+            list.push(r.id);
+            children.set(r.parentId, list);
+        }
+
+        return models.map((model) => {
+            const dto = CalendarDtoBuilder.buildFromModel(model);
+            return Object.assign(dto, {
+                dayPattern: dayPatternOf(model),
+                operationCount: operations.get(model.id) ?? 0,
+                tripCount: trips.get(model.id) ?? 0,
+                childCalendarIds: [...(children.get(model.id) ?? [])].sort(),
+            });
+        });
+    }
+
+    /**
+     * 祝日の突き合わせの元データ。期間が from〜to と重なる weekday・holiday の定期と、
+     * その calendar_dates のうち from〜to の行
+     */
+    async findHolidaySources(params: { from: string; to: string }): Promise<{
+        calendars: HolidaySourceCalendar[];
+        rows: HolidaySourceRow[];
+    }> {
+        const { from, to } = params;
+        const models = await this.calendarRepository
+            .createQueryBuilder('calendar')
+            .select('calendar')
+            .where(
+                '(calendar.start_date <= :to OR calendar.start_date IS NULL)',
+                {
+                    to,
+                },
+            )
+            .andWhere(
+                '(calendar.end_date >= :from OR calendar.end_date IS NULL)',
+                {
+                    from,
+                },
+            )
+            .andWhere((qb) => this.notExistsSubQuery(qb, CalendarParentModel))
+            .andWhere((qb) =>
+                this.notExistsSubQuery(qb, CalendarSpecialSettingModel),
+            )
+            .orderBy('calendar.startDate', 'ASC')
+            .addOrderBy('calendar.id', 'ASC')
+            .getMany();
+
+        const calendars: HolidaySourceCalendar[] = [];
+        for (const model of models) {
+            const dayPattern = dayPatternOf(model);
+            if (dayPattern === 'other') continue;
+            calendars.push({
+                id: model.id,
+                dayPattern,
+                startDate: model.startDate,
+                endDate: model.endDate ?? null,
+            });
+        }
+        if (calendars.length === 0) {
+            return { calendars, rows: [] };
+        }
+
+        const dateModels = await this.calendarDateRepository
+            .createQueryBuilder('calendarDate')
+            .select('calendarDate')
+            .where('calendarDate.calendar_id IN (:...ids)', {
+                ids: calendars.map((c) => c.id),
+            })
+            .andWhere('calendarDate.date >= :from', { from })
+            .andWhere('calendarDate.date <= :to', { to })
+            .orderBy('calendarDate.date', 'ASC')
+            .addOrderBy('calendarDate.calendarId', 'ASC')
+            .getMany();
+
+        return {
+            calendars,
+            rows: dateModels.map((d) => ({
+                calendarId: d.calendarId,
+                calendarDateId: d.id,
+                date: d.date,
+                exceptionType: d.exceptionType,
+                memo: d.memo,
+            })),
+        };
     }
 
     /**
