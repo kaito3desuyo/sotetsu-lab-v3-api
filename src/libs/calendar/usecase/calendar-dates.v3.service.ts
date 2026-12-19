@@ -65,10 +65,23 @@ export class CalendarDatesV3Service {
                 regularIds,
                 { dates: [...new Set([...dates, ...currentMemos.keys()])] },
             );
-            const changes = TimetablePolicy.replaceDates(snapshot, {
+            const policyChanges = TimetablePolicy.replaceDates(snapshot, {
                 calendarId,
                 dates,
             });
+            // memo だけの変更では行の中身が変わらず、policy はそのダイヤを触ったと数えない
+            const changes: TimetableChanges =
+                memoChanges.length > 0
+                    ? {
+                          ...policyChanges,
+                          touchedCalendarIds: [
+                              ...new Set([
+                                  ...policyChanges.touchedCalendarIds,
+                                  calendarId,
+                              ]),
+                          ],
+                      }
+                    : policyChanges;
             if (
                 added.length === 0 &&
                 removed.length === 0 &&

@@ -208,6 +208,8 @@ describe('CalendarDatesV3Service', () => {
         expect(deps.dates.setMemos).toHaveBeenCalledWith(manager, REGULAR, [
             { date: '2027-01-01', memo: null },
         ]);
+        // memo だけの変更でも、そのダイヤの画面のタグを捨てる
+        expect(tagsOf()).toContain(`calendar:${REGULAR}`);
         expect(deps.repository.save).not.toHaveBeenCalledWith(
             manager,
             expect.anything(),
