@@ -25,6 +25,10 @@ import {
 } from '../usecase/calendar.v3.service.js';
 import { ActiveCalendarDto } from '../usecase/dtos/active-calendar.dto.js';
 import { AddOperationsDto } from '../usecase/dtos/add-operations.dto.js';
+import { AddCalendarDatesDto } from '../usecase/dtos/add-calendar-dates.dto.js';
+import { CalendarDateDetailsDto } from '../usecase/dtos/calendar-date-details.dto.js';
+import { RemoveCalendarDatesDto } from '../usecase/dtos/remove-calendar-dates.dto.js';
+import { CalendarDatesV3Service } from '../usecase/calendar-dates.v3.service.js';
 import { CalendarDetailsDto } from '../usecase/dtos/calendar-details.dto.js';
 import { CreateSpecialTimetableDto } from '../usecase/dtos/create-special-timetable.dto.js';
 import { ReplacedTripsDto } from '../usecase/dtos/replaced-trips.dto.js';
@@ -49,6 +53,7 @@ export class CalendarV3Controller {
         private readonly calendarV3Service: CalendarV3Service,
         private readonly specialTimetableV3Service: SpecialTimetableV3Service,
         private readonly regularTimetableV3Service: RegularTimetableV3Service,
+        private readonly calendarDatesV3Service: CalendarDatesV3Service,
     ) {}
 
     /**
@@ -227,5 +232,26 @@ export class CalendarV3Controller {
             param.id,
             param.operationId,
         );
+    }
+
+    /** 定期の行か臨時の運転日に、日付をまとめて足す（1 つでも断られたら何も書かない） */
+    @Post('/:id/dates')
+    @RBAC(Role.MANAGER)
+    async postDates(
+        @Param() param: CalendarIdParam,
+        @Body() body: AddCalendarDatesDto,
+    ): Promise<CalendarDateDetailsDto[]> {
+        return this.calendarDatesV3Service.addDates(param.id, body.dates);
+    }
+
+    /** 日付をまとめて消す。body に dates を載せる */
+    @Delete('/:id/dates')
+    @RBAC(Role.MANAGER)
+    @HttpCode(HttpStatus.NO_CONTENT)
+    async deleteDates(
+        @Param() param: CalendarIdParam,
+        @Body() body: RemoveCalendarDatesDto,
+    ): Promise<void> {
+        await this.calendarDatesV3Service.removeDates(param.id, body.dates);
     }
 }

@@ -1,7 +1,6 @@
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import type { OperationMode } from './calendar-kind.js';
-import type { CalendarDateRow } from './calendar-rule.js';
 import {
     CancellableCalendar,
     type Calendar,
@@ -766,16 +765,6 @@ export class TimetablePolicy {
             else a.sources.delete(specialId);
         }
         return finalize(work, { targetSpecialId: specialId });
-    }
-
-    static replaceRegularRows(
-        snapshot: TimetableSnapshot,
-        regularId: string,
-        rows: CalendarDateRow[],
-    ): TimetableChanges {
-        const work = begin(snapshot);
-        findRegular(snapshot, regularId).replaceRows(rows);
-        return finalize(work, { targetSpecialId: null });
     }
 
     /** 定期の行か臨時の運転日に、日付をまとめて足す（定期は type を API が決める） */

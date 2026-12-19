@@ -10,6 +10,7 @@ import { RBACGuard } from '../../../core/modules/rbac/rbac.guard.js';
 import { Role } from '../../../core/modules/rbac/role.enum.js';
 import { configureExpress } from '../../../core/configs/express-settings.js';
 import { validationPipeOptions } from '../../../core/configs/validator-options.js';
+import { CalendarDatesV3Service } from '../usecase/calendar-dates.v3.service.js';
 import { CalendarV3Service } from '../usecase/calendar.v3.service.js';
 import { RegularTimetableV3Service } from '../usecase/regular-timetable.v3.service.js';
 import { SpecialTimetableV3Service } from '../usecase/special-timetable.v3.service.js';
@@ -46,6 +47,8 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         copyOperationsFromParent: vi.fn(),
     };
 
+    const datesService = { addDates: vi.fn(), removeDates: vi.fn() };
+
     const regularService = {
         createRevision: vi.fn(),
         moveRevision: vi.fn(),
@@ -63,6 +66,7 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
                     provide: RegularTimetableV3Service,
                     useValue: regularService,
                 },
+                { provide: CalendarDatesV3Service, useValue: datesService },
             ],
         })
             .overrideGuard(AuthGuard)
@@ -96,6 +100,8 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         regularService.createRevision.mockResolvedValue({ created: [] });
         regularService.moveRevision.mockResolvedValue({ created: [] });
         regularService.cancelRevision.mockResolvedValue(undefined);
+        datesService.addDates.mockResolvedValue([]);
+        datesService.removeDates.mockResolvedValue(undefined);
     });
 
     const status = validationPipeOptions.errorHttpStatusCode;
@@ -365,6 +371,75 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
             expect(regularService.cancelRevision).toHaveBeenCalledTimes(1);
             expect(service.update).not.toHaveBeenCalled();
             expect(service.deleteOneById).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('日付の口', () => {
+        it('日付の口は @RBAC(MANAGER)', () => {
+            const reflector = new Reflector();
+            for (const m of ['postDates', 'deleteDates'] as const) {
+                expect(
+                    reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
+                ).toEqual([Role.MANAGER]);
+            }
+        });
+
+        it('POST /:id/dates は 201、dates が空・401 個・日付でない項目は 422', async () => {
+            const ok = await request(app.getHttpServer())
+                .post(`/${ID}/dates`)
+                .send({ dates: [{ date: '2027-11-24', memo: 'テスト' }] });
+            expect(ok.status).toBe(201);
+            expect(datesService.addDates).toHaveBeenCalledWith(ID, [
+                { date: '2027-11-24', memo: 'テスト' },
+            ]);
+            datesService.addDates.mockClear();
+            const tooMany = Array.from({ length: 401 }, (_, i) => ({
+                date: `2027-${String((i % 12) + 1).padStart(2, '0')}-01`,
+            }));
+            for (const dates of [
+                [],
+                tooMany,
+                [{ date: 'x' }],
+                [{ date: '2027-02-30' }],
+                [{ date: '2027-11-24', memo: 1 }],
+            ]) {
+                const ng = await request(app.getHttpServer())
+                    .post(`/${ID}/dates`)
+                    .send({ dates });
+                expect(ng.status).toBe(status);
+            }
+            const badId = await request(app.getHttpServer())
+                .post('/not-a-uuid/dates')
+                .send({ dates: [{ date: '2027-11-24' }] });
+            expect(badId.status).toBe(status);
+            expect(datesService.addDates).not.toHaveBeenCalled();
+        });
+
+        it('DELETE /:id/dates は body の dates を渡して 204', async () => {
+            const res = await request(app.getHttpServer())
+                .delete(`/${ID}/dates`)
+                .send({ dates: ['2027-11-24', '2027-11-25'] });
+            expect(res.status).toBe(204);
+            expect(datesService.removeDates).toHaveBeenCalledWith(ID, [
+                '2027-11-24',
+                '2027-11-25',
+            ]);
+        });
+
+        it('DELETE /:id/dates の body が無いと 422', async () => {
+            const none = await request(app.getHttpServer()).delete(
+                `/${ID}/dates`,
+            );
+            expect(none.status).toBe(status);
+            const empty = await request(app.getHttpServer())
+                .delete(`/${ID}/dates`)
+                .send({ dates: [] });
+            expect(empty.status).toBe(status);
+            const bad = await request(app.getHttpServer())
+                .delete(`/${ID}/dates`)
+                .send({ dates: ['x'] });
+            expect(bad.status).toBe(status);
+            expect(datesService.removeDates).not.toHaveBeenCalled();
         });
     });
 });

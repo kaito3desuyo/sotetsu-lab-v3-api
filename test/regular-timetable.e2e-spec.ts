@@ -10,6 +10,7 @@ import { CalendarModel } from '../src/libs/calendar/infrastructure/models/calend
 import { CalendarQuery } from '../src/libs/calendar/infrastructure/queries/calendar.query.js';
 import { SpecialTimetableQuery } from '../src/libs/calendar/infrastructure/queries/special-timetable.query.js';
 import { CalendarRepository } from '../src/libs/calendar/infrastructure/repositories/calendar.repository.js';
+import { CalendarDatesV3Service } from '../src/libs/calendar/usecase/calendar-dates.v3.service.js';
 import { RegularTimetableV3Service } from '../src/libs/calendar/usecase/regular-timetable.v3.service.js';
 import { SpecialTimetableV3Service } from '../src/libs/calendar/usecase/special-timetable.v3.service.js';
 import { TimetableCommitEffects } from '../src/libs/calendar/usecase/timetable-commit-effects.js';
@@ -55,6 +56,7 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
             runner: QueryRunner;
             regular: RegularTimetableV3Service;
             special: SpecialTimetableV3Service;
+            dates: CalendarDatesV3Service;
             calendarQuery: CalendarQuery;
             current: { weekdayId: string; holidayId: string };
             signals: () => number;
@@ -99,6 +101,14 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
                 socket,
                 new OperationCommand(),
             );
+            const dates = new CalendarDatesV3Service(
+                txDataSource,
+                repository,
+                loader,
+                tripCommand,
+                new CalendarDateCommand(),
+                new TimetableCommitEffects(cdn, shared, socket),
+            );
             const calendarQuery = new CalendarQuery(
                 manager.getRepository(CalendarModel),
                 manager.getRepository(CalendarDateModel),
@@ -121,6 +131,7 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
                 runner,
                 regular,
                 special,
+                dates,
                 calendarQuery,
                 current: {
                     weekdayId: await pair('平日ダイヤ'),
@@ -345,6 +356,94 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
             ).rejects.toBeInstanceOf(UseCaseError);
 
             expect(await counts(runner)).toEqual(before);
+        });
+    });
+
+    async function dateRows(runner: QueryRunner, id: string, date: string) {
+        return (await runner.query(
+            `SELECT exception_type AS "exceptionType", memo FROM calendar_dates
+             WHERE calendar_id = $1 AND date = $2`,
+            [id, date],
+        )) as { exceptionType: number; memo: string | null }[];
+    }
+
+    it('祝日を土休日ダイヤ → 平日ダイヤの順で足し、祝日の一覧で aligned になる（最後にロールバック）', async () => {
+        await inRollback(async ({ runner, dates, current }) => {
+            const holiday = await dates.addDates(current.holidayId, [
+                { date: '2027-11-24', memo: 'テスト' },
+            ]);
+            const weekday = await dates.addDates(current.weekdayId, [
+                { date: '2027-11-24', memo: 'テスト' },
+            ]);
+            expect(holiday).toHaveLength(1);
+            expect(weekday).toHaveLength(1);
+            // 祝日の一覧（Task 9）の前なので、calendar_dates を直接読んで確かめる
+            expect(
+                await dateRows(runner, current.holidayId, '2027-11-24'),
+            ).toEqual([{ exceptionType: 1, memo: 'テスト' }]);
+            expect(
+                await dateRows(runner, current.weekdayId, '2027-11-24'),
+            ).toEqual([{ exceptionType: 2, memo: 'テスト' }]);
+        });
+    });
+
+    it('平日ダイヤを先にすると、両方を親にした臨時の運転日が 422（最後にロールバック）', async () => {
+        await inRollback(async ({ runner, dates, special, current }) => {
+            // 2027-11-24 は水曜（平日ダイヤだけが有効）
+            await special.create({
+                calendarName: 'TEST 臨時',
+                parentCalendarIds: [current.weekdayId, current.holidayId],
+                operationMode: 'append',
+                operatingDates: ['2027-11-24'],
+            });
+            const before = await counts(runner);
+
+            await expect(
+                dates.addDates(current.weekdayId, [{ date: '2027-11-24' }]),
+            ).rejects.toBeInstanceOf(UseCaseError);
+            expect(await counts(runner)).toEqual(before);
+
+            // 土休日ダイヤを先に足せば通る
+            await dates.addDates(current.holidayId, [{ date: '2027-11-24' }]);
+            await dates.addDates(current.weekdayId, [{ date: '2027-11-24' }]);
+            expect(
+                await dateRows(runner, current.weekdayId, '2027-11-24'),
+            ).toHaveLength(1);
+        });
+    });
+
+    it('臨時の運転日を DELETE で外すと、結んだ運休日つきの type2 からも外れる（最後にロールバック）', async () => {
+        await inRollback(async ({ runner, dates, special, current }) => {
+            const trips: { id: string }[] = await runner.query(
+                'SELECT id FROM trips WHERE calendar_id = $1 LIMIT 1',
+                [current.weekdayId],
+            );
+            const created = await special.create({
+                calendarName: 'TEST 臨時',
+                parentCalendarIds: [current.weekdayId],
+                operationMode: 'replace',
+                operatingDates: ['2027-03-24', '2027-03-25'],
+            });
+            await special.setReplacedTrips(created.id, [trips[0].id]);
+            const cancelRows = async (date: string) =>
+                (await runner.query(
+                    `SELECT cd.exception_type AS "exceptionType"
+                     FROM calendar_dates cd
+                     JOIN calendar_cancellation_sources s
+                       ON s.cancellable_calendar_id = cd.calendar_id
+                     WHERE s.special_calendar_id = $1 AND cd.date = $2`,
+                    [created.id, date],
+                )) as { exceptionType: number }[];
+            expect(await cancelRows('2027-03-25')).toEqual([
+                { exceptionType: 2 },
+            ]);
+
+            await dates.removeDates(created.id, ['2027-03-25']);
+
+            expect(await cancelRows('2027-03-25')).toEqual([]);
+            expect(await cancelRows('2027-03-24')).toEqual([
+                { exceptionType: 2 },
+            ]);
         });
     });
 });

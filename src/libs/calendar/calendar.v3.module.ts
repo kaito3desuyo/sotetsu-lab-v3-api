@@ -10,6 +10,7 @@ import { CalendarModel } from './infrastructure/models/calendar.model.js';
 import { SpecialTimetableQuery } from './infrastructure/queries/special-timetable.query.js';
 import { CalendarV3Controller } from './presentation/calendar.v3.controller.js';
 import { CalendarV3Service } from './usecase/calendar.v3.service.js';
+import { CalendarDatesV3Service } from './usecase/calendar-dates.v3.service.js';
 import { RegularTimetableV3Service } from './usecase/regular-timetable.v3.service.js';
 import { TimetableCommitEffects } from './usecase/timetable-commit-effects.js';
 import { SpecialTimetableV3Service } from './usecase/special-timetable.v3.service.js';
@@ -30,6 +31,7 @@ import { SpecialTimetableV3Service } from './usecase/special-timetable.v3.servic
         CalendarV3Service,
         SpecialTimetableV3Service,
         RegularTimetableV3Service,
+        CalendarDatesV3Service,
         TimetableCommitEffects,
         SpecialTimetableQuery,
     ],

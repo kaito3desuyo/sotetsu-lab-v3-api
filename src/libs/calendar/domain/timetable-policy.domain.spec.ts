@@ -529,53 +529,15 @@ describe('TimetablePolicy.deleteSpecial', () => {
     });
 });
 
-describe('TimetablePolicy.replaceRegularRows', () => {
-    it('定期の行を替えると運休日つきも作り直され saved に入る', () => {
-        const { weekday } = setup();
-        const sp = makeSpecial([weekday], ['2027-03-22']);
-        const cancel = CancellableCalendar.createFor(weekday, [sp]);
-        const changes = TimetablePolicy.replaceRegularRows(
-            snap({
-                regulars: [weekday],
-                specials: [sp],
-                cancellables: [cancel],
-                tripCalendarIds: new Map([['B', cancel.id.value]]),
-            }),
-            weekday.id.value,
-            [{ date: '2027-03-24', exceptionType: 2 }],
-        );
-        expect(changes.saved).toEqual(
-            expect.arrayContaining([weekday, cancel]),
-        );
-        expect(cancel.props.rows).toContainEqual({
-            date: '2027-03-24',
-            exceptionType: 2,
-        });
-    });
-
-    it('臨時の運転日が無効になる行の差し替えは拒む', () => {
-        const { weekday } = setup();
-        const sp = makeSpecial([weekday], ['2027-03-22']);
-        expect(() =>
-            TimetablePolicy.replaceRegularRows(
-                snap({ regulars: [weekday], specials: [sp] }),
-                weekday.id.value,
-                [{ date: '2027-03-22', exceptionType: 2 }],
-            ),
-        ).toThrow('どの親の定期も有効でない日');
-    });
-});
-
 describe('TimetablePolicy 親が 2 つの臨時', () => {
     // 2027-03-20（土）は休日の定期だけが有効、03-22（月）は平日の定期だけが有効
     it('片方の親の行を替えて、どの親も有効でない日ができると拒む', () => {
         const { weekday, holiday } = setup();
         const sp = makeSpecial([weekday, holiday], ['2027-03-22']);
         expect(() =>
-            TimetablePolicy.replaceRegularRows(
+            TimetablePolicy.addDates(
                 snap({ regulars: [weekday, holiday], specials: [sp] }),
-                weekday.id.value,
-                [{ date: '2027-03-22', exceptionType: 2 }],
+                { calendarId: weekday.id.value, dates: ['2027-03-22'] },
             ),
         ).toThrow('どの親の定期も有効でない日');
     });
@@ -583,10 +545,9 @@ describe('TimetablePolicy 親が 2 つの臨時', () => {
     it('もう片方の親が有効な日なら通る', () => {
         const { weekday, holiday } = setup();
         const sp = makeSpecial([weekday, holiday], ['2027-03-20']);
-        const changes = TimetablePolicy.replaceRegularRows(
+        const changes = TimetablePolicy.addDates(
             snap({ regulars: [weekday, holiday], specials: [sp] }),
-            weekday.id.value,
-            [{ date: '2027-03-22', exceptionType: 2 }],
+            { calendarId: weekday.id.value, dates: ['2027-03-22'] },
         );
         expect(changes.touchedCalendarIds).toEqual(
             expect.arrayContaining([weekday.id.value]),
@@ -597,10 +558,9 @@ describe('TimetablePolicy 親が 2 つの臨時', () => {
         const { weekday, holiday } = setup();
         const sp = makeSpecial([weekday, holiday], ['2027-03-22']);
         try {
-            TimetablePolicy.replaceRegularRows(
+            TimetablePolicy.addDates(
                 snap({ regulars: [weekday], specials: [sp] }),
-                weekday.id.value,
-                [],
+                { calendarId: weekday.id.value, dates: ['2027-03-23'] },
             );
             expect.unreachable();
         } catch (e) {
@@ -611,10 +571,9 @@ describe('TimetablePolicy 親が 2 つの臨時', () => {
             });
         }
         expect(() =>
-            TimetablePolicy.replaceRegularRows(
+            TimetablePolicy.addDates(
                 snap({ regulars: [weekday], specials: [sp] }),
-                weekday.id.value,
-                [],
+                { calendarId: weekday.id.value, dates: ['2027-03-24'] },
             ),
         ).toThrow('臨時の親の定期がスナップショットに入っていません');
     });
