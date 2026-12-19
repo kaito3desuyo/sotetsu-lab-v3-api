@@ -1252,6 +1252,36 @@ describe('TimetablePolicy.moveRevision', () => {
         expect(p.pW.props.rule.endDate).toBe('2027-03-05');
     });
 
+    it('後ろへ動かすと、新しい組にだけある [from, to) の祝日を前の組へ写し、memo も写す', () => {
+        const p = pairs(
+            [{ date: '2027-03-01', exceptionType: 2 }],
+            [
+                { date: '2027-03-15', exceptionType: 2 },
+                { date: '2027-03-25', exceptionType: 2 },
+            ],
+        );
+        const { changes, revision } = TimetablePolicy.moveRevision(
+            snap({ regulars: all(p) }),
+            moveInput(p, '2027-03-13', '2027-03-20'),
+        );
+        expect(p.pW.props.rows).toEqual([
+            { date: '2027-03-01', exceptionType: 2 },
+            { date: '2027-03-15', exceptionType: 2 },
+        ]);
+        expect(p.nW.props.rows).toEqual([
+            { date: '2027-03-15', exceptionType: 2 },
+            { date: '2027-03-25', exceptionType: 2 },
+        ]);
+        expect(revision.copiedHolidayDates).toEqual(['2027-03-15']);
+        expect(changes.calendarDateMemoCopies).toEqual([
+            {
+                fromCalendarId: p.nW.id.value,
+                toCalendarId: p.pW.id.value,
+                dates: ['2027-03-15'],
+            },
+        ]);
+    });
+
     it('新しい組にその日の行があれば写さない', () => {
         const p = pairs(
             [{ date: '2027-03-08', exceptionType: 2 }],
@@ -1326,6 +1356,17 @@ describe('TimetablePolicy.cancelRevision', () => {
         expect(p.pH.props.rule.endDate).toBeNull();
         expect(changes.saved).toEqual([p.pW, p.pH]);
         expect(changes.touchedCalendarIds).toContain(p.nW.id.value);
+    });
+
+    it('前の組を親に持つ臨時の end_date を取り消したあとで計算し直す', () => {
+        const p = base();
+        const sp = makeSpecial([p.pW], ['2027-03-10']);
+        expect(sp.props.rule.endDate).toBe('2027-03-12');
+        TimetablePolicy.cancelRevision(
+            snap({ regulars: [p.pW, p.pH, p.nW, p.nH], specials: [sp] }),
+            input(p),
+        );
+        expect(sp.props.rule.endDate).toBeNull();
     });
 
     it('列車・子・目撃・運用の割り当てがあれば 422', () => {

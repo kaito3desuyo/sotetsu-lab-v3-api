@@ -24,6 +24,8 @@ export class CacheControlInterceptor implements NestInterceptor {
         context: ExecutionContext,
         next: CallHandler,
     ): Observable<unknown> {
+        if (context.getType() !== 'http') return next.handle();
+
         const value = this.reflector.get<string | undefined>(
             CACHE_CONTROL_METADATA_KEY,
             context.getHandler(),

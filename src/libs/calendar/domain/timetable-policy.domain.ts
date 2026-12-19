@@ -1152,6 +1152,30 @@ export class TimetablePolicy {
                     copiedDates.push(...add.map((r) => r.date));
                 }
             }
+            if (to > from) {
+                // 後ろへ動かすと [from, to) は前の組になる。新しい組にだけある祝日を前の組へ写す
+                const have = new Set(older[i].props.rows.map((r) => r.date));
+                const type = older[i].addedDateExceptionType();
+                const add = newer[i].props.rows
+                    .filter(
+                        (r) =>
+                            r.date >= from && r.date < to && !have.has(r.date),
+                    )
+                    .map((r) => ({ date: r.date, exceptionType: type }));
+                if (add.length > 0) {
+                    older[i].replaceRows(
+                        [...older[i].props.rows, ...add].sort((a, b) =>
+                            a.date < b.date ? -1 : a.date > b.date ? 1 : 0,
+                        ),
+                    );
+                    copies.push({
+                        fromCalendarId: newer[i].id.value,
+                        toCalendarId: older[i].id.value,
+                        dates: add.map((r) => r.date).sort(),
+                    });
+                    copiedDates.push(...add.map((r) => r.date));
+                }
+            }
         }
         recomputeSpecialPeriods(
             work,
@@ -1238,6 +1262,13 @@ export class TimetablePolicy {
         const work = begin(snapshot);
         found.previous.weekday.changeEndDate(null);
         found.previous.holiday.changeEndDate(null);
+        recomputeSpecialPeriods(
+            work,
+            new Set([
+                found.previous.weekday.id.value,
+                found.previous.holiday.id.value,
+            ]),
+        );
         return finalize(work, { targetSpecialId: null, extraDeleted: doomed });
     }
 }

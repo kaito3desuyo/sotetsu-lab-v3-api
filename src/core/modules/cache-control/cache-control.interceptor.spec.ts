@@ -9,6 +9,8 @@ import type { Response } from 'express';
 import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import { of } from 'rxjs';
+import { vi } from 'vitest';
 import { UseCaseError } from '../../classes/custom-error.js';
 import { UseCaseErrorFilter } from '../../filters/usecase-error.filter.js';
 import { CACHE_CONTROL } from './cache-control.constants.js';
@@ -145,6 +147,22 @@ describe('CacheControlInterceptor', () => {
 
         expect(res.status).toBe(status);
         expect(res.headers['cache-control']).toBeUndefined();
+    });
+
+    it('http でない文脈では何もせず next.handle() を返す', () => {
+        const interceptor = new CacheControlInterceptor(new Reflector());
+        const handled = of('x');
+        const switchToHttp = vi.fn();
+        const result = interceptor.intercept(
+            {
+                getType: () => 'rpc',
+                getHandler: () => undefined,
+                switchToHttp,
+            } as never,
+            { handle: () => handled },
+        );
+        expect(result).toBe(handled);
+        expect(switchToHttp).not.toHaveBeenCalled();
     });
 
     it('値は 3 種類だけ', () => {
