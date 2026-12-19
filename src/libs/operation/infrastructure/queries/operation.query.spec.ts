@@ -16,6 +16,15 @@ type AnyMock = MockedFunction<(...args: any[]) => any>;
 const mockGetOne: AnyMock = vi.fn();
 const mockGetMany: AnyMock = vi.fn();
 
+function buildSubQueryBuilder(): any {
+    const sub: any = {};
+    for (const method of ['select', 'from', 'innerJoin', 'where', 'andWhere']) {
+        sub[method] = vi.fn().mockReturnValue(sub);
+    }
+    sub.getQuery = vi.fn().mockReturnValue('(SUBQUERY)');
+    return sub;
+}
+
 function buildChainableQueryBuilder(): any {
     const qb: any = {};
     for (const method of [
@@ -28,6 +37,7 @@ function buildChainableQueryBuilder(): any {
     ]) {
         qb[method] = vi.fn().mockReturnValue(qb);
     }
+    qb.subQuery = vi.fn().mockReturnValue(buildSubQueryBuilder());
     qb.getOne = mockGetOne;
     qb.getMany = mockGetMany;
     return qb;
@@ -357,6 +367,7 @@ describe('OperationQuery - findManyWithTripsWithSelection', () => {
         ]) {
             qb[method] = vi.fn().mockReturnValue(qb);
         }
+        qb.subQuery = vi.fn().mockReturnValue(buildSubQueryBuilder());
         qb.getMany = vi.fn().mockResolvedValue([
             {
                 id: 'op1',
@@ -414,6 +425,7 @@ describe('OperationQuery - findManyWithTripsWithSelection', () => {
         expect(qb.leftJoin).toHaveBeenCalledWith(
             'operation.tripOperationLists',
             'tripOperationLists',
+            'NOT EXISTS (SUBQUERY)',
         );
         expect(qb.leftJoin).toHaveBeenCalledWith(
             'tripOperationLists.startTime',
@@ -624,6 +636,7 @@ describe('OperationQuery - findOneWithTripsWithSelection', () => {
         ]) {
             qb[method] = vi.fn().mockReturnValue(qb);
         }
+        qb.subQuery = vi.fn().mockReturnValue(buildSubQueryBuilder());
         qb.getOne = vi.fn();
         mockCreateQueryBuilder.mockReturnValue(qb);
         query = await buildQuery();
@@ -678,5 +691,107 @@ describe('OperationQuery - findOneWithTripsWithSelection', () => {
         );
 
         expect(result).toBeNull();
+    });
+});
+
+// 運用の列車一覧に、ほかの臨時ダイヤの列車を混ぜない（運用の calendar_id と違う臨時の列車の行を外す）
+describe('OperationQuery - 運用の列車一覧からほかの臨時ダイヤの列車を外す', () => {
+    let qb: any;
+    let sub: any;
+    let query: OperationQuery;
+
+    beforeEach(async () => {
+        sub = {};
+        for (const method of [
+            'select',
+            'from',
+            'innerJoin',
+            'where',
+            'andWhere',
+        ]) {
+            sub[method] = vi.fn().mockReturnValue(sub);
+        }
+        sub.getQuery = vi.fn().mockReturnValue('(SUBQUERY)');
+        qb = {};
+        for (const method of [
+            'select',
+            'addSelect',
+            'leftJoin',
+            'leftJoinAndSelect',
+            'where',
+            'orderBy',
+            'addOrderBy',
+        ]) {
+            qb[method] = vi.fn().mockReturnValue(qb);
+        }
+        qb.subQuery = vi.fn().mockReturnValue(sub);
+        qb.getOne = vi.fn().mockResolvedValue(null);
+        qb.getMany = vi.fn().mockResolvedValue([]);
+        mockCreateQueryBuilder.mockReturnValue(qb);
+        query = await buildQuery();
+    });
+
+    afterEach(() => vi.clearAllMocks());
+
+    const selection = () =>
+        parseSelection(
+            { include: 'trips' },
+            OPERATION_WITH_TRIPS_SELECTION_TREE,
+        )!;
+
+    /** tripOperationLists の結合の ON に NOT EXISTS が入り、WHERE には入っていないこと */
+    function expectOtherSpecialTripsExcluded(
+        joinMethod: 'leftJoin' | 'leftJoinAndSelect',
+    ): void {
+        const call = qb[joinMethod].mock.calls.find(
+            (c: unknown[]) => c[0] === 'operation.tripOperationLists',
+        );
+        expect(call).toBeDefined();
+        expect(call[1]).toBe('tripOperationLists');
+        expect(call[2]).toBe('NOT EXISTS (SUBQUERY)');
+
+        // trip_operation_lists.trip_id から trips を引き、臨時の設定を持ち、運用のダイヤと違う行だけを対象にする
+        expect(sub.where).toHaveBeenCalledWith(
+            'otherTrip.id = tripOperationLists.tripId',
+        );
+        expect(sub.andWhere).toHaveBeenCalledWith(
+            'otherTrip.calendarId <> operation.calendarId',
+        );
+        expect(sub.innerJoin).toHaveBeenCalledWith(
+            expect.anything(),
+            'otherSetting',
+            'otherSetting.calendarId = otherTrip.calendarId',
+        );
+
+        // 列車が全部外れた運用が消えないよう、WHERE には入れない
+        for (const c of qb.where.mock.calls) {
+            expect(String(c[0])).not.toContain('NOT EXISTS');
+        }
+    }
+
+    it('findOneWithTrips', async () => {
+        await query.findOneWithTrips({ operationId: 'op1' });
+        expectOtherSpecialTripsExcluded('leftJoinAndSelect');
+    });
+
+    it('findManyWithTrips', async () => {
+        await query.findManyWithTrips({ calendarId: 'c1' });
+        expectOtherSpecialTripsExcluded('leftJoinAndSelect');
+    });
+
+    it('findOneWithTripsWithSelection', async () => {
+        await query.findOneWithTripsWithSelection(
+            { operationId: 'op1' },
+            selection(),
+        );
+        expectOtherSpecialTripsExcluded('leftJoin');
+    });
+
+    it('findManyWithTripsWithSelection', async () => {
+        await query.findManyWithTripsWithSelection(
+            { calendarId: 'c1' },
+            selection(),
+        );
+        expectOtherSpecialTripsExcluded('leftJoin');
     });
 });
