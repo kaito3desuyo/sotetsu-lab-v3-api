@@ -116,13 +116,28 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
 
     const status = validationPipeOptions.errorHttpStatusCode;
 
-    it('書き込みの口はどれも @RBAC(EDITOR, MANAGER)', () => {
+    it('ダイヤを書く口は @RBAC(MANAGER)', () => {
         const reflector = new Reflector();
         for (const m of [
             'post',
             'patch',
             'delete',
             'putReplacedTrips',
+            'postRevision',
+            'patchRevision',
+            'deleteRevision',
+            'postDates',
+            'deleteDates',
+        ] as const) {
+            expect(
+                reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
+            ).toEqual([Role.MANAGER]);
+        }
+    });
+
+    it('運用を書く口は @RBAC(EDITOR, MANAGER)', () => {
+        const reflector = new Reflector();
+        for (const m of [
             'postOperations',
             'deleteOperation',
             'deleteOperations',
@@ -131,6 +146,21 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
             expect(
                 reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
             ).toEqual([Role.EDITOR, Role.MANAGER]);
+        }
+    });
+
+    it('読み取りの口に @RBAC は無い', () => {
+        const reflector = new Reflector();
+        for (const m of [
+            'findMany',
+            'findHolidays',
+            'findOne',
+            'findOneBySpecificDate',
+            'findManyActiveBySpecificDate',
+        ] as const) {
+            expect(
+                reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
+            ).toBeUndefined();
         }
     });
 

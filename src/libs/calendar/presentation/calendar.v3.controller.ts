@@ -192,7 +192,7 @@ export class CalendarV3Controller {
     }
 
     @Post()
-    @RBAC(Role.EDITOR, Role.MANAGER)
+    @RBAC(Role.MANAGER)
     async post(
         @Body() body: CreateSpecialTimetableDto,
     ): Promise<SpecialTimetableDetailsDto> {
@@ -200,7 +200,7 @@ export class CalendarV3Controller {
     }
 
     @Patch('/:id')
-    @RBAC(Role.EDITOR, Role.MANAGER)
+    @RBAC(Role.MANAGER)
     async patch(
         @Param() param: CalendarIdParam,
         @Body() body: UpdateSpecialTimetableDto,
@@ -209,14 +209,14 @@ export class CalendarV3Controller {
     }
 
     @Delete('/:id')
-    @RBAC(Role.EDITOR, Role.MANAGER)
+    @RBAC(Role.MANAGER)
     @HttpCode(HttpStatus.NO_CONTENT)
     async delete(@Param() param: CalendarIdParam): Promise<void> {
         await this.specialTimetableV3Service.deleteOneById(param.id);
     }
 
     @Put('/:id/replaced-trips')
-    @RBAC(Role.EDITOR, Role.MANAGER)
+    @RBAC(Role.MANAGER)
     @HttpCode(HttpStatus.OK)
     async putReplacedTrips(
         @Param() param: CalendarIdParam,
