@@ -504,24 +504,39 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
     });
 
     it('目撃のある運用を混ぜてまとめて消すと 422 で、1 つも消えない（最後にロールバック）', async () => {
-        await inRollback(async ({ runner, operations, current }) => {
-            const sighted: { id: string }[] = await runner.query(
-                `SELECT o.id FROM operations o
-                 WHERE o.calendar_id = $1
-                   AND EXISTS (SELECT 1 FROM operation_sightings s WHERE s.operation_id = o.id)
-                 ORDER BY o.id LIMIT 1`,
-                [current.weekdayId],
+        const countOf = async (table: string) =>
+            Number(
+                (
+                    (await dataSource.query(
+                        `SELECT count(*) AS n FROM ${table}`,
+                    )) as { n: string }[]
+                )[0].n,
             );
-            expect(sighted).toHaveLength(1);
-            const [fresh] = await operations.addOperations(current.weekdayId, [
-                'TEST93',
-            ]);
+        const sightingsBefore = await countOf('operation_sightings');
+        const formationsBefore = await countOf('formations');
+        await inRollback(async ({ runner, operations, current }) => {
+            const [fresh, sighted] = await operations.addOperations(
+                current.weekdayId,
+                ['TEST93', 'TEST94'],
+            );
+            // ロールバックの中で、編成と目撃を 1 行ずつ足す（手元のデータに頼らない）
+            const formation: { id: string }[] = await runner.query(
+                `INSERT INTO formations (agency_id, vehicle_type, formation_number)
+                 SELECT id, 'TEST', 'TEST-1' FROM agencies LIMIT 1
+                 RETURNING id`,
+            );
+            expect(formation).toHaveLength(1);
+            await runner.query(
+                `INSERT INTO operation_sightings (formation_id, operation_id, sighting_time)
+                 VALUES ($1, $2, now())`,
+                [formation[0].id, sighted.id],
+            );
             const before = await operationCount(runner, current.weekdayId);
 
             await expect(
                 operations.removeOperations(current.weekdayId, [
                     fresh.id,
-                    sighted[0].id,
+                    sighted.id,
                 ]),
             ).rejects.toThrow(/列車か目撃が残っている/);
 
@@ -530,9 +545,11 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
             );
             const still: { n: string }[] = await runner.query(
                 'SELECT count(*) AS n FROM operations WHERE id = ANY($1)',
-                [[fresh.id, sighted[0].id]],
+                [[fresh.id, sighted.id]],
             );
             expect(Number(still[0].n)).toBe(2);
         });
+        expect(await countOf('operation_sightings')).toBe(sightingsBefore);
+        expect(await countOf('formations')).toBe(formationsBefore);
     });
 });
