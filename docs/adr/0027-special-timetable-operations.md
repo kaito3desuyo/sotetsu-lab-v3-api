@@ -18,6 +18,7 @@
 ## 決定
 
 1. **エンドポイントは `/v3/calendars` の下に置く。** 集約の根はカレンダー（ADR-0025 決定 1）なので、URL も根に合わせる（2026-12-13 にユーザーが決めた）。臨時ダイヤ専用の `/v3/special-timetables` は置かず、別名も残さない（呼ぶ client はまだ無い）。定期の運用は、今までどおり API から作れない。書き込みの口は `@RBAC(EDITOR, MANAGER)` を付ける。口は `CalendarV3Controller` に集め、`CalendarV3Module` が `SpecialTimetableV3Service` も持つ。`/active` と `/as/of/:date` は `/:id` より前に書く。
+    - 臨時ダイヤそのものの書き込み（作成・編集・削除・差し替える列車）は、ADR-0028 で manager だけにした。運用の足し消しは `@RBAC(EDITOR, MANAGER)` のまま。
     - 読み取り（`@RBAC` なし）
         - `GET /v3/calendars?kind=special[&parentCalendarId=]` は臨時ダイヤの一覧を返す。`kind` は `special` だけ受ける（それ以外は 422）。`kind` なしは今までの一覧のまま。
         - `GET /v3/calendars/:id` は今までの項目に `kind`（regular / special / cancellable）を足す。臨時のときだけ `parentCalendarIds`・`operationMode`・`operatingDates`・`replacedTripIds` も足す。足すだけなので、既存の読み手は変わらない。`fields` を付けたときは選んだ列だけを返し、`kind` も足さない。CDN と共有キャッシュは `calendar:<id>` で捨てる。書き込みが捨てるタグは変わらない（読み取りは API の共有キャッシュに載せていない）。
