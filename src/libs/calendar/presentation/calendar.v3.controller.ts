@@ -27,6 +27,7 @@ import { ActiveCalendarDto } from '../usecase/dtos/active-calendar.dto.js';
 import { AddOperationsDto } from '../usecase/dtos/add-operations.dto.js';
 import { AddCalendarDatesDto } from '../usecase/dtos/add-calendar-dates.dto.js';
 import { CalendarDateDetailsDto } from '../usecase/dtos/calendar-date-details.dto.js';
+import { RemoveOperationsDto } from '../usecase/dtos/remove-operations.dto.js';
 import { RemoveCalendarDatesDto } from '../usecase/dtos/remove-calendar-dates.dto.js';
 import { CalendarDatesV3Service } from '../usecase/calendar-dates.v3.service.js';
 import { CalendarDetailsDto } from '../usecase/dtos/calendar-details.dto.js';
@@ -42,6 +43,7 @@ import { RegularTimetableV3Service } from '../usecase/regular-timetable.v3.servi
 import { CalendarFindManyQuery } from '../usecase/params/calendar-find-many.query.js';
 import { CalendarIdParam } from '../usecase/params/calendar-id.param.js';
 import { SpecialTimetableOperationIdParam } from '../usecase/params/special-timetable-operation-id.param.js';
+import { TimetableOperationsV3Service } from '../usecase/timetable-operations.v3.service.js';
 import { SpecialTimetableV3Service } from '../usecase/special-timetable.v3.service.js';
 import { DateParam } from '../usecase/params/date.param.js';
 import { DateQuery } from '../usecase/params/date.query.js';
@@ -54,6 +56,7 @@ export class CalendarV3Controller {
         private readonly specialTimetableV3Service: SpecialTimetableV3Service,
         private readonly regularTimetableV3Service: RegularTimetableV3Service,
         private readonly calendarDatesV3Service: CalendarDatesV3Service,
+        private readonly timetableOperationsV3Service: TimetableOperationsV3Service,
     ) {}
 
     /**
@@ -206,7 +209,7 @@ export class CalendarV3Controller {
         @Param() param: CalendarIdParam,
         @Body() body: AddOperationsDto,
     ): Promise<OperationDetailsDto[]> {
-        return this.specialTimetableV3Service.addOperations(
+        return this.timetableOperationsV3Service.addOperations(
             param.id,
             body.operationNumbers,
         );
@@ -228,9 +231,22 @@ export class CalendarV3Controller {
     async deleteOperation(
         @Param() param: SpecialTimetableOperationIdParam,
     ): Promise<void> {
-        await this.specialTimetableV3Service.removeOperation(
-            param.id,
+        await this.timetableOperationsV3Service.removeOperations(param.id, [
             param.operationId,
+        ]);
+    }
+
+    /** 運用をまとめて消す。body に operationIds を載せる（1 つでも消せなければ何も消さない） */
+    @Delete('/:id/operations')
+    @RBAC(Role.EDITOR, Role.MANAGER)
+    @HttpCode(HttpStatus.NO_CONTENT)
+    async deleteOperations(
+        @Param() param: CalendarIdParam,
+        @Body() body: RemoveOperationsDto,
+    ): Promise<void> {
+        await this.timetableOperationsV3Service.removeOperations(
+            param.id,
+            body.operationIds,
         );
     }
 

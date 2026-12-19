@@ -1,4 +1,4 @@
-import { DataSource, QueryRunner } from 'typeorm';
+import { DataSource, EntityManager, QueryRunner } from 'typeorm';
 import { DataSourceConfig } from '../src/core/configs/database.config.js';
 import { RegularCalendar } from '../src/libs/calendar/domain/calendar.domain.js';
 import { TimetablePolicy } from '../src/libs/calendar/domain/timetable-policy.domain.js';
@@ -6,6 +6,8 @@ import { CalendarModel } from '../src/libs/calendar/infrastructure/models/calend
 import { SpecialTimetableQuery } from '../src/libs/calendar/infrastructure/queries/special-timetable.query.js';
 import { CalendarRepository } from '../src/libs/calendar/infrastructure/repositories/calendar.repository.js';
 import { SpecialTimetableV3Service } from '../src/libs/calendar/usecase/special-timetable.v3.service.js';
+import { TimetableCommitEffects } from '../src/libs/calendar/usecase/timetable-commit-effects.js';
+import { TimetableOperationsV3Service } from '../src/libs/calendar/usecase/timetable-operations.v3.service.js';
 import { TimetableSnapshotLoader } from '../src/libs/calendar/usecase/timetable-snapshot.loader.js';
 import { OperationCommand } from '../src/libs/operation/infrastructure/commands/operation.command.js';
 import { TripCalendarCommand } from '../src/libs/trip/infrastructure/commands/trip-calendar.command.js';
@@ -20,6 +22,30 @@ function activeDates(parent: RegularCalendar, n: number): string[] {
     }
     if (found.length < n) throw new Error('親が有効な日が足りない');
     return found;
+}
+
+/** 運用の口。外側のロールバックするトランザクションに乗せる */
+function operationsServiceOn(
+    manager: EntityManager,
+    repository: CalendarRepository,
+    loader: TimetableSnapshotLoader,
+    tripCommand: TripCalendarCommand,
+): TimetableOperationsV3Service {
+    return new TimetableOperationsV3Service(
+        {
+            transaction: async (cb: (m: EntityManager) => unknown) =>
+                cb(manager),
+        } as unknown as DataSource,
+        repository,
+        loader,
+        tripCommand,
+        new OperationCommand(),
+        new TimetableCommitEffects(
+            { invalidate: async () => undefined } as never,
+            { invalidate: async () => undefined } as never,
+            { send: async () => undefined } as never,
+        ),
+    );
 }
 
 describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
@@ -62,6 +88,12 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
             const { manager } = queryRunner;
             const invalidated: string[][] = [];
             let signals = 0;
+            const operations = operationsServiceOn(
+                manager,
+                repository,
+                loader,
+                tripCommand,
+            );
             const service = new SpecialTimetableV3Service(
                 {
                     // 外側のロールバックするトランザクションに乗る
@@ -222,15 +254,15 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                     'SELECT operation_number FROM operations WHERE calendar_id = $1 LIMIT 1',
                     [holidayId],
                 );
-            const added = await service.addOperations(created.id, ['91K']);
+            const added = await operations.addOperations(created.id, ['91K']);
             expect(added.map((o) => o.operationNumber)).toEqual(['91K']);
             expect(added[0].calendarId).toBe(created.id);
             await expect(
-                service.addOperations(created.id, ['91K']),
+                operations.addOperations(created.id, ['91K']),
             ).rejects.toThrow(/重なって/);
             expect(parentOps.length).toBeGreaterThan(0);
             await expect(
-                service.addOperations(created.id, [
+                operations.addOperations(created.id, [
                     parentOps[0].operation_number,
                 ]),
             ).rejects.toThrow(/親の定期と同じ/);
@@ -240,9 +272,9 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 [holidayId],
             );
             await expect(
-                service.removeOperation(created.id, parentOpRows[0].id),
+                operations.removeOperations(created.id, [parentOpRows[0].id]),
             ).rejects.toThrow(/運用が見つかりません/);
-            await service.removeOperation(created.id, added[0].id);
+            await operations.removeOperations(created.id, [added[0].id]);
             const left: { n: string }[] = await queryRunner.query(
                 'SELECT count(*) AS n FROM operations WHERE calendar_id = $1',
                 [created.id],
@@ -539,6 +571,12 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
         try {
             const { manager } = runner;
             const invalidated: string[][] = [];
+            const operations = operationsServiceOn(
+                manager,
+                repository,
+                loader,
+                tripCommand,
+            );
             const service = new SpecialTimetableV3Service(
                 {
                     transaction: async (cb: (m: typeof manager) => unknown) =>
@@ -603,7 +641,7 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 });
                 await service.setReplacedTrips(created.id, [replacedTripId]);
                 await service.copyOperationsFromParent(created.id);
-                await service.addOperations(created.id, ['91K']);
+                await operations.addOperations(created.id, ['91K']);
                 return created.id;
             };
 

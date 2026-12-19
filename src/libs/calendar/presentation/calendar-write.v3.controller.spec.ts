@@ -13,6 +13,7 @@ import { validationPipeOptions } from '../../../core/configs/validator-options.j
 import { CalendarDatesV3Service } from '../usecase/calendar-dates.v3.service.js';
 import { CalendarV3Service } from '../usecase/calendar.v3.service.js';
 import { RegularTimetableV3Service } from '../usecase/regular-timetable.v3.service.js';
+import { TimetableOperationsV3Service } from '../usecase/timetable-operations.v3.service.js';
 import { SpecialTimetableV3Service } from '../usecase/special-timetable.v3.service.js';
 import { CalendarV3Controller } from './calendar.v3.controller.js';
 
@@ -42,9 +43,12 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         update: vi.fn(),
         deleteOneById: vi.fn(),
         setReplacedTrips: vi.fn(),
-        addOperations: vi.fn(),
-        removeOperation: vi.fn(),
         copyOperationsFromParent: vi.fn(),
+    };
+
+    const operationsService = {
+        addOperations: vi.fn(),
+        removeOperations: vi.fn(),
     };
 
     const datesService = { addDates: vi.fn(), removeDates: vi.fn() };
@@ -67,6 +71,10 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
                     useValue: regularService,
                 },
                 { provide: CalendarDatesV3Service, useValue: datesService },
+                {
+                    provide: TimetableOperationsV3Service,
+                    useValue: operationsService,
+                },
             ],
         })
             .overrideGuard(AuthGuard)
@@ -94,8 +102,8 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         service.update.mockResolvedValue({ id: ID });
         service.setReplacedTrips.mockResolvedValue({ id: ID });
         service.deleteOneById.mockResolvedValue(undefined);
-        service.addOperations.mockResolvedValue([]);
-        service.removeOperation.mockResolvedValue(undefined);
+        operationsService.addOperations.mockResolvedValue([]);
+        operationsService.removeOperations.mockResolvedValue(undefined);
         service.copyOperationsFromParent.mockResolvedValue([]);
         regularService.createRevision.mockResolvedValue({ created: [] });
         regularService.moveRevision.mockResolvedValue({ created: [] });
@@ -115,6 +123,7 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
             'putReplacedTrips',
             'postOperations',
             'deleteOperation',
+            'deleteOperations',
             'postCopyFromParent',
         ] as const) {
             expect(
@@ -231,23 +240,34 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         expect(missing.status).toBe(status);
     });
 
-    it('POST /:id/operations は 201 で service.addOperations に渡す', async () => {
+    it('POST /:id/operations は 200 個まで通り、201 個は 422', async () => {
         const res = await request(app.getHttpServer())
             .post(`/${ID}/operations`)
             .send({ operationNumbers: ['91K'] });
         expect(res.status).toBe(201);
-        expect(service.addOperations).toHaveBeenCalledWith(ID, ['91K']);
+        expect(operationsService.addOperations).toHaveBeenCalledWith(ID, [
+            '91K',
+        ]);
+        const numbers = (n: number) =>
+            Array.from({ length: n }, (_, i) => `${i}`);
+        const max = await request(app.getHttpServer())
+            .post(`/${ID}/operations`)
+            .send({ operationNumbers: numbers(200) });
+        expect(max.status).toBe(201);
+        operationsService.addOperations.mockClear();
+        const over = await request(app.getHttpServer())
+            .post(`/${ID}/operations`)
+            .send({ operationNumbers: numbers(201) });
+        expect(over.status).toBe(status);
+        expect(operationsService.addOperations).not.toHaveBeenCalled();
     });
 
     it.each([
         ['空', { operationNumbers: [] }],
         ['無い', {}],
-        [
-            '51 個',
-            { operationNumbers: Array.from({ length: 51 }, (_, i) => `${i}`) },
-        ],
         ['空文字', { operationNumbers: [''] }],
         ['文字列でない', { operationNumbers: [1] }],
+        ['重なっている', { operationNumbers: ['91K', '91K'] }],
     ])(
         'POST /:id/operations は operationNumbers が%sなら 422',
         async (_l, body) => {
@@ -255,7 +275,7 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
                 .post(`/${ID}/operations`)
                 .send(body);
             expect(res.status).toBe(status);
-            expect(service.addOperations).not.toHaveBeenCalled();
+            expect(operationsService.addOperations).not.toHaveBeenCalled();
         },
     );
 
@@ -264,11 +284,49 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
             `/${ID}/operations/${PARENT}`,
         );
         expect(res.status).toBe(204);
-        expect(service.removeOperation).toHaveBeenCalledWith(ID, PARENT);
+        expect(operationsService.removeOperations).toHaveBeenCalledWith(ID, [
+            PARENT,
+        ]);
         const ng = await request(app.getHttpServer()).delete(
             `/${ID}/operations/x`,
         );
         expect(ng.status).toBe(status);
+    });
+
+    it('DELETE /:id/operations は body の operationIds を渡して 204、uuid でない・空は 422', async () => {
+        const res = await request(app.getHttpServer())
+            .delete(`/${ID}/operations`)
+            .send({ operationIds: [PARENT, ID] });
+        expect(res.status).toBe(204);
+        expect(operationsService.removeOperations).toHaveBeenCalledWith(ID, [
+            PARENT,
+            ID,
+        ]);
+        operationsService.removeOperations.mockClear();
+        const uuids = (n: number) =>
+            Array.from(
+                { length: n },
+                (_, i) =>
+                    `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+            );
+        const max = await request(app.getHttpServer())
+            .delete(`/${ID}/operations`)
+            .send({ operationIds: uuids(200) });
+        expect(max.status).toBe(204);
+        operationsService.removeOperations.mockClear();
+        for (const body of [
+            { operationIds: ['x'] },
+            { operationIds: [] },
+            {},
+            { operationIds: [PARENT, PARENT] },
+            { operationIds: uuids(201) },
+        ]) {
+            const ng = await request(app.getHttpServer())
+                .delete(`/${ID}/operations`)
+                .send(body);
+            expect(ng.status).toBe(status);
+        }
+        expect(operationsService.removeOperations).not.toHaveBeenCalled();
     });
 
     it('POST /:id/operations/copy-from-parent は 201、uuid でなければ 422', async () => {

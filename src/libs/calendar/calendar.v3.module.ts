@@ -13,6 +13,7 @@ import { CalendarV3Service } from './usecase/calendar.v3.service.js';
 import { CalendarDatesV3Service } from './usecase/calendar-dates.v3.service.js';
 import { RegularTimetableV3Service } from './usecase/regular-timetable.v3.service.js';
 import { TimetableCommitEffects } from './usecase/timetable-commit-effects.js';
+import { TimetableOperationsV3Service } from './usecase/timetable-operations.v3.service.js';
 import { SpecialTimetableV3Service } from './usecase/special-timetable.v3.service.js';
 
 /** 臨時ダイヤの口も、集約の根であるカレンダーの下（/v3/calendars）に置く（ADR-0027） */
@@ -32,6 +33,7 @@ import { SpecialTimetableV3Service } from './usecase/special-timetable.v3.servic
         SpecialTimetableV3Service,
         RegularTimetableV3Service,
         CalendarDatesV3Service,
+        TimetableOperationsV3Service,
         TimetableCommitEffects,
         SpecialTimetableQuery,
     ],

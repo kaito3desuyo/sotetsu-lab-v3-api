@@ -14,7 +14,10 @@ import { CalendarDatesV3Service } from '../src/libs/calendar/usecase/calendar-da
 import { RegularTimetableV3Service } from '../src/libs/calendar/usecase/regular-timetable.v3.service.js';
 import { SpecialTimetableV3Service } from '../src/libs/calendar/usecase/special-timetable.v3.service.js';
 import { TimetableCommitEffects } from '../src/libs/calendar/usecase/timetable-commit-effects.js';
+import { TimetableOperationsV3Service } from '../src/libs/calendar/usecase/timetable-operations.v3.service.js';
 import { TimetableSnapshotLoader } from '../src/libs/calendar/usecase/timetable-snapshot.loader.js';
+import { OperationModel } from '../src/libs/operation/infrastructure/models/operation.model.js';
+import { OperationQuery } from '../src/libs/operation/infrastructure/queries/operation.query.js';
 import { OperationCommand } from '../src/libs/operation/infrastructure/commands/operation.command.js';
 import { TripCalendarCommand } from '../src/libs/trip/infrastructure/commands/trip-calendar.command.js';
 
@@ -57,6 +60,8 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
             regular: RegularTimetableV3Service;
             special: SpecialTimetableV3Service;
             dates: CalendarDatesV3Service;
+            operations: TimetableOperationsV3Service;
+            operationQuery: OperationQuery;
             calendarQuery: CalendarQuery;
             current: { weekdayId: string; holidayId: string };
             signals: () => number;
@@ -109,6 +114,17 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
                 new CalendarDateCommand(),
                 new TimetableCommitEffects(cdn, shared, socket),
             );
+            const operations = new TimetableOperationsV3Service(
+                txDataSource,
+                repository,
+                loader,
+                tripCommand,
+                new OperationCommand(),
+                new TimetableCommitEffects(cdn, shared, socket),
+            );
+            const operationQuery = new OperationQuery(
+                manager.getRepository(OperationModel),
+            );
             const calendarQuery = new CalendarQuery(
                 manager.getRepository(CalendarModel),
                 manager.getRepository(CalendarDateModel),
@@ -132,6 +148,8 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
                 regular,
                 special,
                 dates,
+                operations,
+                operationQuery,
                 calendarQuery,
                 current: {
                     weekdayId: await pair('平日ダイヤ'),
@@ -444,6 +462,77 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
             expect(await cancelRows('2027-03-24')).toEqual([
                 { exceptionType: 2 },
             ]);
+        });
+    });
+
+    it('定期に運用を足すと GET /v3/operations/calendar/:calendarId の読み取り（OperationQuery）に出て、重なる番号は 422（最後にロールバック）', async () => {
+        await inRollback(
+            async ({ runner, operations, operationQuery, current }) => {
+                const before = await operationCount(runner, current.weekdayId);
+                const added = await operations.addOperations(
+                    current.weekdayId,
+                    ['TEST91', 'TEST92'],
+                );
+                expect(added.map((o) => o.operationNumber)).toEqual([
+                    'TEST91',
+                    'TEST92',
+                ]);
+                const read = await operationQuery.findManyByCalendarId({
+                    calendarId: current.weekdayId,
+                });
+                expect(read).toHaveLength(before + 2);
+                expect(read.map((o) => o.operationNumber)).toEqual(
+                    expect.arrayContaining(['TEST91', 'TEST92']),
+                );
+                // 同じダイヤに同じ番号は足せない
+                await expect(
+                    operations.addOperations(current.weekdayId, ['TEST91']),
+                ).rejects.toThrow(/重なって/);
+                expect(await operationCount(runner, current.weekdayId)).toBe(
+                    before + 2,
+                );
+                // 足した運用はまとめて消せる
+                await operations.removeOperations(
+                    current.weekdayId,
+                    added.map((o) => o.id),
+                );
+                expect(await operationCount(runner, current.weekdayId)).toBe(
+                    before,
+                );
+            },
+        );
+    });
+
+    it('目撃のある運用を混ぜてまとめて消すと 422 で、1 つも消えない（最後にロールバック）', async () => {
+        await inRollback(async ({ runner, operations, current }) => {
+            const sighted: { id: string }[] = await runner.query(
+                `SELECT o.id FROM operations o
+                 WHERE o.calendar_id = $1
+                   AND EXISTS (SELECT 1 FROM operation_sightings s WHERE s.operation_id = o.id)
+                 ORDER BY o.id LIMIT 1`,
+                [current.weekdayId],
+            );
+            expect(sighted).toHaveLength(1);
+            const [fresh] = await operations.addOperations(current.weekdayId, [
+                'TEST93',
+            ]);
+            const before = await operationCount(runner, current.weekdayId);
+
+            await expect(
+                operations.removeOperations(current.weekdayId, [
+                    fresh.id,
+                    sighted[0].id,
+                ]),
+            ).rejects.toThrow(/列車か目撃が残っている/);
+
+            expect(await operationCount(runner, current.weekdayId)).toBe(
+                before,
+            );
+            const still: { n: string }[] = await runner.query(
+                'SELECT count(*) AS n FROM operations WHERE id = ANY($1)',
+                [[fresh.id, sighted[0].id]],
+            );
+            expect(Number(still[0].n)).toBe(2);
         });
     });
 });

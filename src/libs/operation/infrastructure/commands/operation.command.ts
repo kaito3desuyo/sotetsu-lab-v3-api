@@ -25,6 +25,73 @@ export class OperationCommand {
         return qb.getOne();
     }
 
+    /** 渡した id の運用。id の昇順で返す。lock なら FOR UPDATE で押さえる（目撃の投稿と競らせない） */
+    async findByIds(
+        manager: EntityManager,
+        ids: string[],
+        options: { lock?: boolean } = {},
+    ): Promise<OperationModel[]> {
+        if (ids.length === 0) {
+            return [];
+        }
+        const qb = manager
+            .createQueryBuilder(OperationModel, 'o')
+            .where('o.id IN (:...ids)', { ids })
+            .orderBy('o.id', 'ASC');
+        if (options.lock) {
+            qb.setLock('pessimistic_write');
+        }
+        return qb.getMany();
+    }
+
+    /**
+     * 渡した運用ごとの、残っている trip_operation_lists と目撃の数（GROUP BY の 2 本）。
+     * どちらも無い運用は Map に入れず、入れた分だけ 0 でない
+     */
+    async countUsageByIds(
+        manager: EntityManager,
+        ids: string[],
+    ): Promise<
+        Map<string, { tripOperationListCount: number; sightingCount: number }>
+    > {
+        const usage = new Map<
+            string,
+            { tripOperationListCount: number; sightingCount: number }
+        >();
+        if (ids.length === 0) {
+            return usage;
+        }
+        const lists = await manager
+            .createQueryBuilder(TripOperationListModel, 'l')
+            .select('l.operationId', 'operationId')
+            .addSelect('COUNT(*)', 'count')
+            .where('l.operationId IN (:...ids)', { ids })
+            .groupBy('l.operationId')
+            .getRawMany<{ operationId: string; count: string }>();
+        const sightings = await manager
+            .createQueryBuilder(OperationSightingModel, 's')
+            .select('s.operationId', 'operationId')
+            .addSelect('COUNT(*)', 'count')
+            .where('s.operationId IN (:...ids)', { ids })
+            .groupBy('s.operationId')
+            .getRawMany<{ operationId: string; count: string }>();
+        const entry = (id: string) => {
+            let e = usage.get(id);
+            if (!e) {
+                e = { tripOperationListCount: 0, sightingCount: 0 };
+                usage.set(id, e);
+            }
+            return e;
+        };
+        for (const r of lists) {
+            entry(r.operationId).tripOperationListCount = Number(r.count);
+        }
+        for (const r of sightings) {
+            entry(r.operationId).sightingCount = Number(r.count);
+        }
+        return usage;
+    }
+
     /** 足した運用を、番号の昇順で返す */
     async insertMany(
         manager: EntityManager,
