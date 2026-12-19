@@ -485,7 +485,7 @@ function rejectDates(message: string, dates: string[], ctx: object): never {
 function changeDates(
     snapshot: TimetableSnapshot,
     input: { calendarId: string; dates: string[] },
-    mode: 'add' | 'remove',
+    mode: 'add' | 'remove' | 'replace',
 ): TimetableChanges {
     const { calendarId, dates } = input;
     const ctx = { calendarId };
@@ -506,12 +506,18 @@ function changeDates(
             ? regular.props.rows.map((r) => r.date)
             : (special as SpecialCalendar).props.operatingDates,
     );
+    // replace は一覧どおりにする。今ある日との差から、足す日と消す日を出して 1 回で書く
+    const wanted = new Set(dates);
+    const toAdd =
+        mode === 'replace' ? dates.filter((d) => !have.has(d)) : dates;
+    const toDrop =
+        mode === 'replace' ? [...have].filter((d) => !wanted.has(d)) : dates;
     if (mode === 'add') {
         const exists = dates.filter((d) => have.has(d));
         if (exists.length > 0) {
             rejectDates('すでに日付があります', exists, ctx);
         }
-    } else {
+    } else if (mode === 'remove') {
         const missing = dates.filter((d) => !have.has(d));
         if (missing.length > 0) {
             rejectDates('日付がありません', missing, ctx);
@@ -521,7 +527,27 @@ function changeDates(
     if (regular) {
         // 先に type を決める（other の定期はここで 422）
         const type = regular.addedDateExceptionType();
-        if (mode === 'add') {
+        if (mode === 'replace') {
+            // 足す日だけ期間を見る（今ある行は、期間の外でもそのまま残せる）
+            const { startDate, endDate } = regular.props.rule;
+            const outside = toAdd.filter(
+                (d) =>
+                    (startDate !== null && d < startDate) ||
+                    (endDate !== null && d > endDate),
+            );
+            if (outside.length > 0) {
+                rejectDates('ダイヤの期間の外の日付です', outside, ctx);
+            }
+            const drop = new Set(toDrop);
+            regular.replaceRows(
+                [
+                    ...regular.props.rows.filter((r) => !drop.has(r.date)),
+                    ...toAdd.map((date) => ({ date, exceptionType: type })),
+                ].sort((a, b) =>
+                    a.date < b.date ? -1 : a.date > b.date ? 1 : 0,
+                ),
+            );
+        } else if (mode === 'add') {
             const { startDate, endDate } = regular.props.rule;
             const outside = dates.filter(
                 (d) =>
@@ -550,9 +576,11 @@ function changeDates(
 
     const sp = special as SpecialCalendar;
     const next =
-        mode === 'add'
-            ? [...sp.props.operatingDates, ...dates]
-            : sp.props.operatingDates.filter((d) => !dates.includes(d));
+        mode === 'replace'
+            ? [...dates]
+            : mode === 'add'
+              ? [...sp.props.operatingDates, ...dates]
+              : sp.props.operatingDates.filter((d) => !dates.includes(d));
     if (next.length === 0) {
         throw new UseCaseError(
             '運転日をすべては外せません。臨時ダイヤを消してください',
@@ -781,6 +809,17 @@ export class TimetablePolicy {
         input: { calendarId: string; dates: string[] },
     ): TimetableChanges {
         return changeDates(snapshot, input, 'remove');
+    }
+
+    /**
+     * 定期の行か臨時の運転日を、渡した一覧どおりにする（足す日・消す日を 1 回で適用し、
+     * 書き終えた後の状態を 1 回だけ検査する）
+     */
+    static replaceDates(
+        snapshot: TimetableSnapshot,
+        input: { calendarId: string; dates: string[] },
+    ): TimetableChanges {
+        return changeDates(snapshot, input, 'replace');
     }
 
     /** 臨時に運用を足す。運用の id は呼び出し側が振る */

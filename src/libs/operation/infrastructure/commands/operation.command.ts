@@ -132,6 +132,16 @@ export class OperationCommand {
         calendarId: string,
         options: { lock?: boolean } = {},
     ): Promise<string[]> {
+        const rows = await this.findByCalendarId(manager, calendarId, options);
+        return rows.map((o) => o.id);
+    }
+
+    /** そのカレンダーの運用の行。id の昇順。lock なら FOR UPDATE で押さえる（目撃の投稿と競らせない） */
+    async findByCalendarId(
+        manager: EntityManager,
+        calendarId: string,
+        options: { lock?: boolean } = {},
+    ): Promise<OperationModel[]> {
         const qb = manager
             .createQueryBuilder(OperationModel, 'o')
             .where('o.calendarId = :calendarId', { calendarId })
@@ -139,7 +149,7 @@ export class OperationCommand {
         if (options.lock) {
             qb.setLock('pessimistic_write');
         }
-        return (await qb.getMany()).map((o) => o.id);
+        return qb.getMany();
     }
 
     /** 渡した運用に付いている目撃の数 */

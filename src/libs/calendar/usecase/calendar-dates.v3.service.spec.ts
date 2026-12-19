@@ -7,7 +7,6 @@ import {
 } from '../domain/calendar.domain.js';
 import {
     TimetablePolicy,
-    type TimetableChanges,
     type TimetableSnapshot,
 } from '../domain/timetable-policy.domain.js';
 import { CalendarDatesV3Service } from './calendar-dates.v3.service.js';
@@ -26,11 +25,14 @@ const holidayRule = {
     friday: false,
     saturday: true,
     startDate: '2026-01-01',
-    endDate: null,
+    endDate: null as string | null,
 };
-const regular = () =>
+const regular = (
+    rows: { date: string; exceptionType: 1 | 2 }[] = [],
+    rule = holidayRule,
+) =>
     RegularCalendar.reconstruct(
-        { serviceId: 's', calendarName: '土休日', rule: holidayRule, rows: [] },
+        { serviceId: 's', calendarName: '土休日', rule, rows },
         new UniqueEntityId(REGULAR),
     );
 
@@ -38,7 +40,7 @@ describe('CalendarDatesV3Service', () => {
     let calls: string[];
     let found: unknown;
     let snapshot: TimetableSnapshot;
-    let changes: TimetableChanges;
+    let current: { date: string; memo: string | null }[];
     let deps: ReturnType<typeof makeDeps>;
     let service: CalendarDatesV3Service;
     const manager = {
@@ -80,9 +82,9 @@ describe('CalendarDatesV3Service', () => {
                 setMemos: vi.fn(async () => {
                     calls.push('setMemos');
                 }),
-                findRowsByKeys: vi.fn(async () => {
+                findRowsByCalendarId: vi.fn(async () => {
                     calls.push('findRows');
-                    return [{ id: 'row' }];
+                    return current;
                 }),
             },
             cdn: { invalidate: vi.fn(async () => undefined) },
@@ -93,6 +95,7 @@ describe('CalendarDatesV3Service', () => {
 
     beforeEach(() => {
         calls = [];
+        current = [];
         found = regular();
         snapshot = {
             regulars: [],
@@ -100,12 +103,6 @@ describe('CalendarDatesV3Service', () => {
             cancellables: [],
             operationNumbers: new Map(),
             tripCalendarIds: new Map(),
-        };
-        changes = {
-            saved: [],
-            deleted: [],
-            tripMoves: [],
-            touchedCalendarIds: [REGULAR],
         };
         deps = makeDeps();
         service = new CalendarDatesV3Service(
@@ -130,82 +127,204 @@ describe('CalendarDatesV3Service', () => {
         vi.useRealTimers();
     });
 
-    it('定期に足すと memo を書き、書いた行を返し、過ぎた日なら sighting-date のタグも捨てる', async () => {
-        const spy = vi
-            .spyOn(TimetablePolicy, 'addDates')
-            .mockReturnValue(changes);
-        const result = await service.addDates(REGULAR, [
-            { date: '2026-10-01', memo: 'テスト' },
+    const tagsOf = () =>
+        (
+            deps.cdn.invalidate.mock.calls as unknown as [{ tags: string[] }][]
+        )[0][0].tags;
+
+    const setup = (
+        rows: { date: string; memo: string | null }[],
+        reg = regular(),
+    ) => {
+        current = rows;
+        reg.replaceRows(
+            rows.map((r) => ({ date: r.date, exceptionType: 1 as const })),
+        );
+        found = reg;
+        snapshot.regulars = [reg];
+        return reg;
+    };
+
+    it('足す日・消す日・memo の変わる日を 1 回で書き、変わった日の分だけ失効する', async () => {
+        setup([
+            { date: '2026-10-01', memo: '古い' },
+            { date: '2026-11-03', memo: null },
+            { date: '2027-01-01', memo: '同じ' },
+        ]);
+        await service.replaceDates(REGULAR, [
+            { date: '2026-11-03', memo: '祝' },
+            { date: '2027-01-01', memo: '同じ' },
             { date: '2027-11-24' },
+            { date: '2027-12-01', memo: null },
         ]);
 
         expect(deps.loader.load).toHaveBeenCalledWith(manager, [REGULAR], {
-            dates: ['2026-10-01', '2027-11-24'],
-        });
-        expect(spy).toHaveBeenCalledWith(snapshot, {
-            calendarId: REGULAR,
-            dates: ['2026-10-01', '2027-11-24'],
+            dates: expect.arrayContaining([
+                '2026-10-01',
+                '2026-11-03',
+                '2027-11-24',
+            ]),
         });
         expect(calls).toEqual([
             'begin',
             LOCK,
             'findById',
-            'load',
-            'setMemos',
             'findRows',
+            'load',
+            'save',
+            'setMemos',
             'commit',
         ]);
+        // memo は変わる日だけ（同じ値・新しい日の null は書かない）
         expect(deps.dates.setMemos).toHaveBeenCalledWith(manager, REGULAR, [
-            { date: '2026-10-01', memo: 'テスト' },
+            { date: '2026-11-03', memo: '祝' },
         ]);
-        expect(deps.dates.findRowsByKeys).toHaveBeenCalledWith(
-            manager,
-            REGULAR,
-            ['2026-10-01', '2027-11-24'],
-        );
-        expect(result).toEqual([{ id: 'row' }]);
-        const tags = (
-            deps.cdn.invalidate.mock.calls as unknown as [{ tags: string[] }][]
-        )[0][0].tags;
-        expect(tags).toEqual([
+        const saved = (
+            deps.repository.save.mock.calls as unknown as [
+                unknown,
+                RegularCalendar,
+            ][]
+        )[0][1];
+        expect(saved.props.rows.map((r) => r.date)).toEqual([
+            '2026-11-03',
+            '2027-01-01',
+            '2027-11-24',
+            '2027-12-01',
+        ]);
+        // 2026-10-01 は消えた日で、過ぎている。2027 年の日は未来なのでタグ無し
+        expect(tagsOf()).toEqual([
             `calendar:${REGULAR}`,
             'sighting-date:2026-10-01',
         ]);
-        expect(deps.shared.invalidate).toHaveBeenCalledWith({ tags });
+        expect(deps.shared.invalidate).toHaveBeenCalledWith({
+            tags: tagsOf(),
+        });
         expect(deps.socket.send).toHaveBeenCalledWith({ type: 'timetable' });
     });
 
-    it('臨時は親の id で load する', async () => {
-        const parent = regular();
-        const special = SpecialCalendar.create({
-            serviceId: 's',
-            calendarName: '臨時',
-            parents: [parent],
-            operationMode: 'append',
-            operatingDates: ['2027-03-20'],
-        });
-        found = special;
-        vi.spyOn(TimetablePolicy, 'addDates').mockReturnValue(changes);
-        await service.addDates(special.id.value, [{ date: '2027-03-27' }]);
-        expect(deps.loader.load).toHaveBeenCalledWith(manager, [REGULAR], {
-            dates: ['2027-03-27'],
-        });
-        expect(deps.dates.setMemos).not.toHaveBeenCalled();
+    it('memo を省いた日は memo を空にする', async () => {
+        setup([{ date: '2027-01-01', memo: '消す' }]);
+        await service.replaceDates(REGULAR, [{ date: '2027-01-01' }]);
+        expect(deps.dates.setMemos).toHaveBeenCalledWith(manager, REGULAR, [
+            { date: '2027-01-01', memo: null },
+        ]);
+        // memo だけの変更でも、そのダイヤの画面のタグを捨てる
+        expect(tagsOf()).toContain(`calendar:${REGULAR}`);
+        expect(deps.repository.save).not.toHaveBeenCalledWith(
+            manager,
+            expect.anything(),
+        );
     });
 
-    it('removeDates は消して 204 相当（返さない）、過ぎた日のタグも捨てる', async () => {
-        const spy = vi
-            .spyOn(TimetablePolicy, 'removeDates')
-            .mockReturnValue(changes);
+    it('変わる日が無ければ何も書かず、失効もしない（冪等）', async () => {
+        setup([
+            { date: '2027-01-01', memo: 'a' },
+            { date: '2027-01-02', memo: null },
+        ]);
         await expect(
-            service.removeDates(REGULAR, ['2026-10-01']),
+            service.replaceDates(REGULAR, [
+                { date: '2027-01-02' },
+                { date: '2027-01-01', memo: 'a' },
+            ]),
         ).resolves.toBeUndefined();
-        expect(spy).toHaveBeenCalled();
-        expect(calls).toEqual(['begin', LOCK, 'findById', 'load', 'commit']);
-        const tags = (
-            deps.cdn.invalidate.mock.calls as unknown as [{ tags: string[] }][]
-        )[0][0].tags;
-        expect(tags).toContain('sighting-date:2026-10-01');
+        expect(deps.repository.save).not.toHaveBeenCalled();
+        expect(deps.repository.delete).not.toHaveBeenCalled();
+        expect(deps.dates.setMemos).not.toHaveBeenCalled();
+        expect(deps.cdn.invalidate).not.toHaveBeenCalled();
+        expect(deps.shared.invalidate).not.toHaveBeenCalled();
+        expect(deps.socket.send).not.toHaveBeenCalled();
+    });
+
+    it('定期は空の一覧を受け、全部消す', async () => {
+        setup([{ date: '2027-01-01', memo: null }]);
+        await service.replaceDates(REGULAR, []);
+        const saved = (
+            deps.repository.save.mock.calls as unknown as [
+                unknown,
+                RegularCalendar,
+            ][]
+        )[0][1];
+        expect(saved.props.rows).toEqual([]);
+    });
+
+    it('同じ日の重なりは 422 で何も書かない', async () => {
+        setup([]);
+        await expect(
+            service.replaceDates(REGULAR, [
+                { date: '2027-01-01' },
+                { date: '2027-01-01' },
+            ]),
+        ).rejects.toThrow('同じ日付が重なっています');
+        expect(deps.repository.save).not.toHaveBeenCalled();
+        expect(deps.dates.setMemos).not.toHaveBeenCalled();
+        expect(deps.cdn.invalidate).not.toHaveBeenCalled();
+    });
+
+    it('足す日が期間の外なら 422。今ある行は期間の外でも残せる', async () => {
+        const bounded = { ...holidayRule, endDate: '2026-12-31' };
+        setup([{ date: '2027-02-01', memo: null }], regular([], bounded));
+        await expect(
+            service.replaceDates(REGULAR, [
+                { date: '2027-02-01' },
+                { date: '2027-03-01' },
+            ]),
+        ).rejects.toThrow('ダイヤの期間の外の日付です: 2027-03-01');
+        expect(deps.repository.save).not.toHaveBeenCalled();
+
+        // 今ある行を残したまま、期間内の日を足すのは通る
+        await service.replaceDates(REGULAR, [
+            { date: '2027-02-01' },
+            { date: '2026-12-24' },
+        ]);
+        expect(deps.repository.save).toHaveBeenCalledTimes(1);
+    });
+
+    describe('臨時', () => {
+        const makeSpecial = (dates: string[]) => {
+            const parent = regular();
+            const special = SpecialCalendar.create({
+                serviceId: 's',
+                calendarName: '臨時',
+                parents: [parent],
+                operationMode: 'append',
+                operatingDates: dates,
+            });
+            found = special;
+            current = dates.map((date) => ({ date, memo: null }));
+            snapshot.regulars = [parent];
+            snapshot.specials = [special];
+            return special;
+        };
+
+        it('親の id で load し、一覧が空なら 422', async () => {
+            const special = makeSpecial(['2027-03-20']);
+            await expect(
+                service.replaceDates(special.id.value, []),
+            ).rejects.toBeInstanceOf(UseCaseError);
+            expect(deps.loader.load).toHaveBeenCalledWith(manager, [REGULAR], {
+                dates: ['2027-03-20'],
+            });
+            expect(deps.repository.save).not.toHaveBeenCalled();
+            expect(deps.cdn.invalidate).not.toHaveBeenCalled();
+        });
+
+        it('全部入れ替えても途中で 0 日にならず、422 にならない', async () => {
+            const special = makeSpecial(['2027-03-20']);
+            await service.replaceDates(special.id.value, [
+                { date: '2027-04-03' },
+                { date: '2027-04-10', memo: 'm' },
+            ]);
+            expect(deps.repository.save).toHaveBeenCalledTimes(1);
+            expect(special.props.operatingDates).toEqual([
+                '2027-04-03',
+                '2027-04-10',
+            ]);
+            expect(deps.dates.setMemos).toHaveBeenCalledWith(
+                manager,
+                special.id.value,
+                [{ date: '2027-04-10', memo: 'm' }],
+            );
+        });
     });
 
     it.each([
@@ -226,7 +345,7 @@ describe('CalendarDatesV3Service', () => {
                       },
                       new UniqueEntityId(OTHER),
                   );
-        const rejection = service.addDates(OTHER, [{ date: '2027-07-20' }]);
+        const rejection = service.replaceDates(OTHER, [{ date: '2027-07-20' }]);
         await expect(rejection).rejects.toBeInstanceOf(UseCaseError);
         if (kind === 'cancel') {
             await expect(rejection).rejects.toThrow(
@@ -236,17 +355,15 @@ describe('CalendarDatesV3Service', () => {
         expect(deps.loader.load).not.toHaveBeenCalled();
         expect(deps.cdn.invalidate).not.toHaveBeenCalled();
         expect(deps.socket.send).not.toHaveBeenCalled();
-        await expect(
-            service.removeDates(OTHER, ['2027-07-20']),
-        ).rejects.toBeInstanceOf(UseCaseError);
     });
 
     it('policy が投げたら memo も失効もしない', async () => {
-        vi.spyOn(TimetablePolicy, 'addDates').mockImplementation(() => {
-            throw new UseCaseError('すでに日付があります');
+        setup([]);
+        vi.spyOn(TimetablePolicy, 'replaceDates').mockImplementation(() => {
+            throw new UseCaseError('だめ');
         });
         await expect(
-            service.addDates(REGULAR, [{ date: '2027-07-20', memo: 'm' }]),
+            service.replaceDates(REGULAR, [{ date: '2027-07-20', memo: 'm' }]),
         ).rejects.toBeInstanceOf(UseCaseError);
         expect(deps.dates.setMemos).not.toHaveBeenCalled();
         expect(deps.cdn.invalidate).not.toHaveBeenCalled();

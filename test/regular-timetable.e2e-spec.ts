@@ -386,16 +386,26 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
         )) as { exceptionType: number; memo: string | null }[];
     }
 
+    /** 今ある日付と memo に extra を足した一覧で置き換える（PUT は一覧ごと置き換えるため） */
+    async function putAdding(
+        runner: QueryRunner,
+        dates: CalendarDatesV3Service,
+        id: string,
+        extra: { date: string; memo?: string }[],
+    ) {
+        const rows = (await runner.query(
+            `SELECT to_char(date, 'YYYY-MM-DD') AS date, memo FROM calendar_dates
+             WHERE calendar_id = $1`,
+            [id],
+        )) as { date: string; memo: string | null }[];
+        await dates.replaceDates(id, [...rows, ...extra]);
+    }
+
     it('祝日を土休日ダイヤ → 平日ダイヤの順で足し、祝日の一覧で aligned になる（最後にロールバック）', async () => {
         await inRollback(async ({ runner, dates, current }) => {
-            const holiday = await dates.addDates(current.holidayId, [
-                { date: '2027-11-24', memo: 'テスト' },
-            ]);
-            const weekday = await dates.addDates(current.weekdayId, [
-                { date: '2027-11-24', memo: 'テスト' },
-            ]);
-            expect(holiday).toHaveLength(1);
-            expect(weekday).toHaveLength(1);
+            const extra = [{ date: '2027-11-24', memo: 'テスト' }];
+            await putAdding(runner, dates, current.holidayId, extra);
+            await putAdding(runner, dates, current.weekdayId, extra);
             // 祝日の一覧（Task 9）の前なので、calendar_dates を直接読んで確かめる
             expect(
                 await dateRows(runner, current.holidayId, '2027-11-24'),
@@ -418,20 +428,26 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
             const before = await counts(runner);
 
             await expect(
-                dates.addDates(current.weekdayId, [{ date: '2027-11-24' }]),
+                putAdding(runner, dates, current.weekdayId, [
+                    { date: '2027-11-24' },
+                ]),
             ).rejects.toBeInstanceOf(UseCaseError);
             expect(await counts(runner)).toEqual(before);
 
             // 土休日ダイヤを先に足せば通る
-            await dates.addDates(current.holidayId, [{ date: '2027-11-24' }]);
-            await dates.addDates(current.weekdayId, [{ date: '2027-11-24' }]);
+            await putAdding(runner, dates, current.holidayId, [
+                { date: '2027-11-24' },
+            ]);
+            await putAdding(runner, dates, current.weekdayId, [
+                { date: '2027-11-24' },
+            ]);
             expect(
                 await dateRows(runner, current.weekdayId, '2027-11-24'),
             ).toHaveLength(1);
         });
     });
 
-    it('臨時の運転日を DELETE で外すと、結んだ運休日つきの type2 からも外れる（最後にロールバック）', async () => {
+    it('臨時の運転日を PUT で外すと、結んだ運休日つきの type2 からも外れる（最後にロールバック）', async () => {
         await inRollback(async ({ runner, dates, special, current }) => {
             const trips: { id: string }[] = await runner.query(
                 'SELECT id FROM trips WHERE calendar_id = $1 LIMIT 1',
@@ -457,7 +473,7 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
                 { exceptionType: 2 },
             ]);
 
-            await dates.removeDates(created.id, ['2027-03-25']);
+            await dates.replaceDates(created.id, [{ date: '2027-03-24' }]);
 
             expect(await cancelRows('2027-03-25')).toEqual([]);
             expect(await cancelRows('2027-03-24')).toEqual([
@@ -502,6 +518,47 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
                 );
             },
         );
+    });
+
+    it('運用を PUT で一覧ごと置き換えると、足す・消すが 1 回で効き、同じ一覧の再送は何も変えない（最後にロールバック）', async () => {
+        await inRollback(async ({ runner, operations, current }) => {
+            const numbers = async () =>
+                (
+                    (await runner.query(
+                        'SELECT operation_number AS n FROM operations WHERE calendar_id = $1',
+                        [current.weekdayId],
+                    )) as { n: string }[]
+                )
+                    .map((r) => r.n)
+                    .sort();
+            const before = await numbers();
+            await operations.replaceOperations(current.weekdayId, [
+                ...before,
+                'TEST91',
+                'TEST92',
+            ]);
+            expect(await numbers()).toEqual(
+                [...before, 'TEST91', 'TEST92'].sort(),
+            );
+            await operations.replaceOperations(current.weekdayId, [
+                ...before,
+                'TEST92',
+                'TEST93',
+            ]);
+            expect(await numbers()).toEqual(
+                [...before, 'TEST92', 'TEST93'].sort(),
+            );
+            await operations.replaceOperations(current.weekdayId, [
+                ...before,
+                'TEST92',
+                'TEST93',
+            ]);
+            expect(await numbers()).toEqual(
+                [...before, 'TEST92', 'TEST93'].sort(),
+            );
+            await operations.replaceOperations(current.weekdayId, before);
+            expect(await numbers()).toEqual(before);
+        });
     });
 
     it('目撃のある運用を混ぜてまとめて消すと 422 で、1 つも消えない（最後にロールバック）', async () => {

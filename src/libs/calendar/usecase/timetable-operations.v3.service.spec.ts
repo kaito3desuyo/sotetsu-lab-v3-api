@@ -33,6 +33,7 @@ describe('TimetableOperationsV3Service', () => {
     let calls: string[];
     let found: unknown;
     let snapshot: TimetableSnapshot;
+    let current: { id: string; calendarId: string; operationNumber: string }[];
     let deps: ReturnType<typeof makeDeps>;
     let service: TimetableOperationsV3Service;
     const manager = {
@@ -84,6 +85,10 @@ describe('TimetableOperationsV3Service', () => {
                         }));
                     },
                 ),
+                findByCalendarId: vi.fn(async () => {
+                    calls.push('findByCalendar');
+                    return current;
+                }),
                 findByIds: vi.fn(async () => {
                     calls.push('findByIds');
                     return [] as {
@@ -114,6 +119,7 @@ describe('TimetableOperationsV3Service', () => {
 
     beforeEach(() => {
         calls = [];
+        current = [];
         found = regular();
         snapshot = {
             regulars: [regular()],
@@ -303,5 +309,106 @@ describe('TimetableOperationsV3Service', () => {
         ).rejects.toBeInstanceOf(UseCaseError);
         expect(deps.operations.deleteByIds).not.toHaveBeenCalled();
         expect(deps.cdn.invalidate).not.toHaveBeenCalled();
+    });
+
+    describe('replaceOperations', () => {
+        const op = (id: string, n: string) => ({
+            id,
+            calendarId: R1,
+            operationNumber: n,
+        });
+
+        it('足す番号と消す運用を出し、消す → 足すの順に 1 回で書く', async () => {
+            const special = child('replace');
+            current = [op('op-1', '1'), op('op-2', '2')];
+            snapshot.operationNumbers = new Map([[R1, ['1', '2']]]);
+            await service.replaceOperations(R1, ['2', '3']);
+
+            expect(calls).toEqual([
+                'begin',
+                LOCK,
+                'findById',
+                'load',
+                'findByCalendar',
+                'countUsage',
+                'deleteOperations',
+                'insertOperations',
+                'commit',
+            ]);
+            expect(deps.operations.findByCalendarId).toHaveBeenCalledWith(
+                manager,
+                R1,
+                { lock: true },
+            );
+            expect(deps.operations.deleteByIds).toHaveBeenCalledWith(manager, [
+                'op-1',
+            ]);
+            expect(deps.operations.insertMany).toHaveBeenCalledWith(manager, [
+                { calendarId: R1, operationNumber: '3' },
+            ]);
+            const tags = [`calendar:${R1}`, `calendar:${special.id.value}`];
+            expect(deps.cdn.invalidate).toHaveBeenCalledWith({
+                tags: expect.arrayContaining(tags),
+            });
+            expect(deps.socket.send).toHaveBeenCalledTimes(1);
+        });
+
+        it('変わる番号が無ければ何もせず失効もしない', async () => {
+            current = [op('op-1', '1')];
+            await service.replaceOperations(R1, ['1']);
+            expect(deps.operations.deleteByIds).not.toHaveBeenCalled();
+            expect(deps.operations.insertMany).not.toHaveBeenCalled();
+            expect(deps.cdn.invalidate).not.toHaveBeenCalled();
+            expect(deps.socket.send).not.toHaveBeenCalled();
+        });
+
+        it('空の一覧は全部消す', async () => {
+            current = [op('op-1', '1')];
+            await service.replaceOperations(R1, []);
+            expect(deps.operations.deleteByIds).toHaveBeenCalledWith(manager, [
+                'op-1',
+            ]);
+            expect(deps.operations.insertMany).toHaveBeenCalledWith(
+                manager,
+                [],
+            );
+        });
+
+        it('消す運用に列車か目撃が残っていれば 422 で何も書かない', async () => {
+            current = [op('op-1', '1')];
+            deps.operations.countUsageByIds.mockResolvedValueOnce(
+                new Map([
+                    ['op-1', { tripOperationListCount: 1, sightingCount: 0 }],
+                ]),
+            );
+            await expect(service.replaceOperations(R1, ['9'])).rejects.toThrow(
+                '列車か目撃が残っている運用は削除できません: 1',
+            );
+            expect(deps.operations.deleteByIds).not.toHaveBeenCalled();
+            expect(deps.operations.insertMany).not.toHaveBeenCalled();
+            expect(deps.cdn.invalidate).not.toHaveBeenCalled();
+        });
+
+        it('足す番号が追加の臨時と重なれば 422 で、消す側も書かない', async () => {
+            const special = child('append');
+            snapshot.operationNumbers = new Map([
+                [R1, ['1']],
+                [special.id.value, ['91K']],
+            ]);
+            current = [op('op-1', '1')];
+            await expect(
+                service.replaceOperations(R1, ['91K']),
+            ).rejects.toBeInstanceOf(UseCaseError);
+            expect(deps.operations.deleteByIds).not.toHaveBeenCalled();
+            expect(deps.operations.insertMany).not.toHaveBeenCalled();
+        });
+
+        it('運休日つきは 422', async () => {
+            found = cancellable();
+            await expect(
+                service.replaceOperations('x', ['1']),
+            ).rejects.toBeInstanceOf(UseCaseError);
+            expect(deps.operations.insertMany).not.toHaveBeenCalled();
+        });
     });
 });

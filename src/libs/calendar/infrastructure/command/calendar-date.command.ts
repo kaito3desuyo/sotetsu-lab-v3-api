@@ -33,19 +33,14 @@ export class CalendarDateCommand {
         return model ? CalendarDateDtoBuilder.buildFromModel(model) : null;
     }
 
-    /** 呼び出し側のトランザクションの中で、カレンダーと日付の組で読む（日付の昇順） */
-    async findRowsByKeys(
+    /** 呼び出し側のトランザクションの中で、そのカレンダーの行を全部読む（日付の昇順） */
+    async findRowsByCalendarId(
         manager: EntityManager,
         calendarId: string,
-        dates: string[],
     ): Promise<CalendarDateDetailsDto[]> {
-        if (dates.length === 0) {
-            return [];
-        }
         const models = await manager
             .createQueryBuilder(CalendarDateModel, 'cd')
             .where('cd.calendarId = :calendarId', { calendarId })
-            .andWhere('cd.date IN (:...dates)', { dates })
             .orderBy('cd.date', 'ASC')
             .getMany();
         return models.map((m) => CalendarDateDtoBuilder.buildFromModel(m));
@@ -73,9 +68,9 @@ export class CalendarDateCommand {
     async setMemos(
         manager: EntityManager,
         calendarId: string,
-        items: { date: string; memo: string }[],
+        items: { date: string; memo: string | null }[],
     ): Promise<void> {
-        const byMemo = new Map<string, string[]>();
+        const byMemo = new Map<string | null, string[]>();
         for (const { date, memo } of items) {
             const dates = byMemo.get(memo) ?? [];
             dates.push(date);

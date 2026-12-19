@@ -18,7 +18,7 @@ import { TimetableSnapshotLoader } from './timetable-snapshot.loader.js';
 import { lockTimetableWrites } from './timetable-write-lock.js';
 
 /**
- * 定期・臨時の運用を足す・まとめて消す。どちらも 1 トランザクションで、
+ * 定期・臨時の運用を足す・消す・一覧どおりに置き換える。どちらも 1 トランザクションで、
  * ロック → 種類を見る → snapshot → 運用の行の FOR UPDATE と使用数 → TimetablePolicy → 書く の順。
  * 運休日つきには運用を持たせない。失効と socket への合図はコミットのあとだけ。
  */
@@ -107,6 +107,106 @@ export class TimetableOperationsV3Service {
             return result;
         });
         await this.commitEffects.afterCommit(changes);
+    }
+
+    /**
+     * そのダイヤの運用番号を、渡した一覧どおりにする。足す番号と消す運用を比べて出し、
+     * 1 トランザクションで消す → 足すの順に書く。検査は消したあとの番号に対して行う。
+     * 1 つでも断れば何も書かない。変わる番号が無ければ何もしない
+     */
+    async replaceOperations(
+        calendarId: string,
+        operationNumbers: string[],
+    ): Promise<void> {
+        const changes = await this.dataSource.transaction(async (manager) => {
+            const { calendar, snapshot } = await this.#lockAndLoad(
+                manager,
+                calendarId,
+            );
+            // 目撃の投稿と競らせないよう、運用の行を FOR UPDATE で押さえてから使用数を数える
+            const current = await this.operationCommand.findByCalendarId(
+                manager,
+                calendarId,
+                { lock: true },
+            );
+            const wanted = new Set(operationNumbers);
+            const have = new Set(current.map((o) => o.operationNumber));
+            const toRemove = current.filter(
+                (o) => !wanted.has(o.operationNumber),
+            );
+            const toAdd = operationNumbers.filter((n) => !have.has(n));
+            if (toRemove.length === 0 && toAdd.length === 0) {
+                return null;
+            }
+
+            let removal: TimetableChanges | undefined;
+            if (toRemove.length > 0) {
+                const ids = toRemove.map((o) => o.id);
+                const usage = await this.operationCommand.countUsageByIds(
+                    manager,
+                    ids,
+                );
+                removal = TimetablePolicy.removeOperations(snapshot, {
+                    calendarId,
+                    operations: toRemove.map((o): OperationUsage => ({
+                        operationId: o.id,
+                        operationNumber: o.operationNumber,
+                        tripOperationListCount:
+                            usage.get(o.id)?.tripOperationListCount ?? 0,
+                        sightingCount: usage.get(o.id)?.sightingCount ?? 0,
+                    })),
+                });
+            }
+            let addition: TimetableChanges | undefined;
+            if (toAdd.length > 0) {
+                // 消したあとの番号を前提に、足す番号を検査する（親や追加の臨時との重なり）
+                const dropped = new Set(toRemove.map((o) => o.operationNumber));
+                const remaining = new Map(snapshot.operationNumbers);
+                remaining.set(
+                    calendarId,
+                    (snapshot.operationNumbers.get(calendarId) ?? []).filter(
+                        (n) => !dropped.has(n),
+                    ),
+                );
+                const after = { ...snapshot, operationNumbers: remaining };
+                addition =
+                    calendar instanceof RegularCalendar
+                        ? TimetablePolicy.addRegularOperations(after, {
+                              regularId: calendarId,
+                              operationNumbers: toAdd,
+                          })
+                        : TimetablePolicy.addOperations(after, {
+                              specialId: calendarId,
+                              operationNumbers: toAdd,
+                          });
+            }
+            const merged: TimetableChanges = {
+                saved: addition?.saved ?? [],
+                deleted: addition?.deleted ?? [],
+                tripMoves: addition?.tripMoves ?? [],
+                touchedCalendarIds: [
+                    ...new Set([
+                        ...(removal?.touchedCalendarIds ?? []),
+                        ...(addition?.touchedCalendarIds ?? []),
+                    ]),
+                ],
+                operationIdsToDelete: removal?.operationIdsToDelete,
+                operationsToCreate: addition?.operationsToCreate,
+            };
+            await this.#persist(manager, merged);
+            await this.operationCommand.deleteByIds(
+                manager,
+                merged.operationIdsToDelete ?? [],
+            );
+            await this.operationCommand.insertMany(
+                manager,
+                merged.operationsToCreate ?? [],
+            );
+            return merged;
+        });
+        if (changes) {
+            await this.commitEffects.afterCommit(changes);
+        }
     }
 
     /** ロック → 種類を見る → snapshot。定期なら自分、臨時なら親の id で読む。運休日つきは断る */

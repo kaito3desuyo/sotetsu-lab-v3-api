@@ -27,10 +27,8 @@ import {
 } from '../usecase/calendar.v3.service.js';
 import { ActiveCalendarDto } from '../usecase/dtos/active-calendar.dto.js';
 import { AddOperationsDto } from '../usecase/dtos/add-operations.dto.js';
-import { AddCalendarDatesDto } from '../usecase/dtos/add-calendar-dates.dto.js';
-import { CalendarDateDetailsDto } from '../usecase/dtos/calendar-date-details.dto.js';
-import { RemoveOperationsDto } from '../usecase/dtos/remove-operations.dto.js';
-import { RemoveCalendarDatesDto } from '../usecase/dtos/remove-calendar-dates.dto.js';
+import { ReplaceOperationsDto } from '../usecase/dtos/replace-operations.dto.js';
+import { ReplaceCalendarDatesDto } from '../usecase/dtos/replace-calendar-dates.dto.js';
 import { CalendarDatesV3Service } from '../usecase/calendar-dates.v3.service.js';
 import { CalendarDetailsDto } from '../usecase/dtos/calendar-details.dto.js';
 import { CreateSpecialTimetableDto } from '../usecase/dtos/create-special-timetable.dto.js';
@@ -261,38 +259,28 @@ export class CalendarV3Controller {
         ]);
     }
 
-    /** 運用をまとめて消す。body に operationIds を載せる（1 つでも消せなければ何も消さない） */
-    @Delete('/:id/operations')
+    /** 運用の番号を、渡した一覧どおりにする（1 つでも断れば何も書かない） */
+    @Put('/:id/operations')
     @RBAC(Role.EDITOR, Role.MANAGER)
     @HttpCode(HttpStatus.NO_CONTENT)
-    async deleteOperations(
+    async putOperations(
         @Param() param: CalendarIdParam,
-        @Body() body: RemoveOperationsDto,
+        @Body() body: ReplaceOperationsDto,
     ): Promise<void> {
-        await this.timetableOperationsV3Service.removeOperations(
+        await this.timetableOperationsV3Service.replaceOperations(
             param.id,
-            body.operationIds,
+            body.operationNumbers,
         );
     }
 
-    /** 定期の行か臨時の運転日に、日付をまとめて足す（1 つでも断られたら何も書かない） */
-    @Post('/:id/dates')
-    @RBAC(Role.MANAGER)
-    async postDates(
-        @Param() param: CalendarIdParam,
-        @Body() body: AddCalendarDatesDto,
-    ): Promise<CalendarDateDetailsDto[]> {
-        return this.calendarDatesV3Service.addDates(param.id, body.dates);
-    }
-
-    /** 日付をまとめて消す。body に dates を載せる */
-    @Delete('/:id/dates')
+    /** 定期の行か臨時の運転日を、渡した一覧どおりにする（1 つでも断られたら何も書かない） */
+    @Put('/:id/dates')
     @RBAC(Role.MANAGER)
     @HttpCode(HttpStatus.NO_CONTENT)
-    async deleteDates(
+    async putDates(
         @Param() param: CalendarIdParam,
-        @Body() body: RemoveCalendarDatesDto,
+        @Body() body: ReplaceCalendarDatesDto,
     ): Promise<void> {
-        await this.calendarDatesV3Service.removeDates(param.id, body.dates);
+        await this.calendarDatesV3Service.replaceDates(param.id, body.dates);
     }
 }

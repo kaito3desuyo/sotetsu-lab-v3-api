@@ -6,6 +6,7 @@
 - **ブランチ**: feat/admin-regular-timetable
 - **設計**: docs/superpowers/specs/2026-12-18-regular-timetables-design.md、docs/superpowers/plans/2026-12-18-regular-timetables.md
 - **関連**: ADR-0025（運休日つきと失効。決定 6 の `/calendar-dates` の段を置き換える）、ADR-0027（運用の口と権限。決定 1 の権限を一部変える）
+- **注記**: 決定 1・4・10 の一部（日付と運用のまとめて足す・消す口）は ADR-0029 で置き換えた。
 
 ---
 
