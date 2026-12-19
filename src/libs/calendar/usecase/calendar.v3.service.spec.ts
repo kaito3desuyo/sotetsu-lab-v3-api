@@ -18,6 +18,8 @@ describe('CalendarV3Service - fields', () => {
         findOneBySpecificDate: vi.fn(),
         findManyActiveBySpecificDate: vi.fn(),
         findKindById: vi.fn(),
+        findManyRegular: vi.fn(),
+        findHolidaySources: vi.fn(),
     };
     const special = { findOneById: vi.fn() };
     const service = new CalendarV3Service(
@@ -146,6 +148,62 @@ describe('CalendarV3Service - fields', () => {
         ).resolves.toBe(active);
         expect(query.findManyActiveBySpecificDate).toHaveBeenCalledWith({
             date: '2027-03-20',
+        });
+    });
+
+    it('findManyRegular は query の結果をそのまま返す', async () => {
+        const list = [{ id: 'r1', dayPattern: 'weekday' }];
+        query.findManyRegular.mockResolvedValue(list);
+        expect(await service.findManyRegular()).toBe(list);
+    });
+
+    it('findHolidays は期間の元データを alignHolidays にかける', async () => {
+        query.findHolidaySources.mockResolvedValue({
+            calendars: [
+                {
+                    id: 'w',
+                    dayPattern: 'weekday',
+                    startDate: '2026-03-14',
+                    endDate: null,
+                },
+                {
+                    id: 'h',
+                    dayPattern: 'holiday',
+                    startDate: '2026-03-14',
+                    endDate: null,
+                },
+            ],
+            rows: [
+                {
+                    calendarId: 'w',
+                    calendarDateId: 'a',
+                    date: '2027-03-22',
+                    exceptionType: 2,
+                    memo: '春分',
+                },
+                {
+                    calendarId: 'h',
+                    calendarDateId: 'b',
+                    date: '2027-03-22',
+                    exceptionType: 1,
+                    memo: null,
+                },
+            ],
+        });
+        const result = await service.findHolidays({
+            from: '2027-01-01',
+            to: '2027-12-31',
+        });
+        expect(query.findHolidaySources).toHaveBeenCalledWith({
+            from: '2027-01-01',
+            to: '2027-12-31',
+        });
+        expect(result).toHaveLength(1);
+        expect(result[0]).toMatchObject({
+            date: '2027-03-22',
+            status: 'aligned',
+            weekdayCalendarId: 'w',
+            holidayCalendarId: 'h',
         });
     });
 });

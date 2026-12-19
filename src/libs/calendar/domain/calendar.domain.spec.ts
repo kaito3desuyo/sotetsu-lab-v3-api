@@ -86,6 +86,42 @@ describe('RegularCalendar', () => {
         expect(c.isActiveOn('2027-03-04')).toBe(true);
         expect(c.kind).toBe('regular');
     });
+
+    it('addedDateExceptionType は weekday が 2、holiday が 1、other は拒む', () => {
+        expect(
+            regular('平日', weekdayRule(null, null)).addedDateExceptionType(),
+        ).toBe(2);
+        expect(regular('土休日', holidayRule).addedDateExceptionType()).toBe(1);
+        const other = regular('他', {
+            ...holidayRule,
+            sunday: false,
+        });
+        expect(() => other.addedDateExceptionType()).toThrow(UseCaseError);
+    });
+
+    it('changeEndDate は終わりの日を変え、null も入れられる', () => {
+        const c = regular('平日', weekdayRule('2027-03-01', null));
+        c.changeEndDate('2027-03-12');
+        expect(c.props.rule.endDate).toBe('2027-03-12');
+        c.changeEndDate(null);
+        expect(c.props.rule.endDate).toBeNull();
+    });
+
+    it('changeEndDate は始まりの日より前を拒む', () => {
+        const c = regular('平日', weekdayRule('2027-03-13', null));
+        expect(() => c.changeEndDate('2027-03-12')).toThrow(UseCaseError);
+    });
+
+    it('changeStartDate は始まりの日を変える', () => {
+        const c = regular('平日', weekdayRule('2027-03-01', null));
+        c.changeStartDate('2027-03-20');
+        expect(c.props.rule.startDate).toBe('2027-03-20');
+    });
+
+    it('changeStartDate は終わりの日より後を拒む', () => {
+        const c = regular('平日', weekdayRule('2027-03-01', '2027-03-15'));
+        expect(() => c.changeStartDate('2027-03-20')).toThrow(UseCaseError);
+    });
 });
 
 describe('SpecialCalendar.create', () => {

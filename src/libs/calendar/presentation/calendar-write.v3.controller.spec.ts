@@ -10,7 +10,10 @@ import { RBACGuard } from '../../../core/modules/rbac/rbac.guard.js';
 import { Role } from '../../../core/modules/rbac/role.enum.js';
 import { configureExpress } from '../../../core/configs/express-settings.js';
 import { validationPipeOptions } from '../../../core/configs/validator-options.js';
+import { CalendarDatesV3Service } from '../usecase/calendar-dates.v3.service.js';
 import { CalendarV3Service } from '../usecase/calendar.v3.service.js';
+import { RegularTimetableV3Service } from '../usecase/regular-timetable.v3.service.js';
+import { TimetableOperationsV3Service } from '../usecase/timetable-operations.v3.service.js';
 import { SpecialTimetableV3Service } from '../usecase/special-timetable.v3.service.js';
 import { CalendarV3Controller } from './calendar.v3.controller.js';
 
@@ -31,6 +34,8 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
     let app: NestExpressApplication;
     const calendarService = {
         findMany: vi.fn(),
+        findManyRegular: vi.fn(),
+        findHolidays: vi.fn(),
         findOne: vi.fn(),
     };
     const service = {
@@ -40,9 +45,20 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         update: vi.fn(),
         deleteOneById: vi.fn(),
         setReplacedTrips: vi.fn(),
-        addOperations: vi.fn(),
-        removeOperation: vi.fn(),
         copyOperationsFromParent: vi.fn(),
+    };
+
+    const operationsService = {
+        addOperations: vi.fn(),
+        removeOperations: vi.fn(),
+    };
+
+    const datesService = { addDates: vi.fn(), removeDates: vi.fn() };
+
+    const regularService = {
+        createRevision: vi.fn(),
+        moveRevision: vi.fn(),
+        cancelRevision: vi.fn(),
     };
 
     beforeAll(async () => {
@@ -52,6 +68,15 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
             providers: [
                 { provide: CalendarV3Service, useValue: calendarService },
                 { provide: SpecialTimetableV3Service, useValue: service },
+                {
+                    provide: RegularTimetableV3Service,
+                    useValue: regularService,
+                },
+                { provide: CalendarDatesV3Service, useValue: datesService },
+                {
+                    provide: TimetableOperationsV3Service,
+                    useValue: operationsService,
+                },
             ],
         })
             .overrideGuard(AuthGuard)
@@ -79,27 +104,63 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         service.update.mockResolvedValue({ id: ID });
         service.setReplacedTrips.mockResolvedValue({ id: ID });
         service.deleteOneById.mockResolvedValue(undefined);
-        service.addOperations.mockResolvedValue([]);
-        service.removeOperation.mockResolvedValue(undefined);
+        operationsService.addOperations.mockResolvedValue([]);
+        operationsService.removeOperations.mockResolvedValue(undefined);
         service.copyOperationsFromParent.mockResolvedValue([]);
+        regularService.createRevision.mockResolvedValue({ created: [] });
+        regularService.moveRevision.mockResolvedValue({ created: [] });
+        regularService.cancelRevision.mockResolvedValue(undefined);
+        datesService.addDates.mockResolvedValue([]);
+        datesService.removeDates.mockResolvedValue(undefined);
     });
 
     const status = validationPipeOptions.errorHttpStatusCode;
 
-    it('書き込みの口はどれも @RBAC(EDITOR, MANAGER)', () => {
+    it('ダイヤを書く口は @RBAC(MANAGER)', () => {
         const reflector = new Reflector();
         for (const m of [
             'post',
             'patch',
             'delete',
             'putReplacedTrips',
+            'postRevision',
+            'patchRevision',
+            'deleteRevision',
+            'postDates',
+            'deleteDates',
+        ] as const) {
+            expect(
+                reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
+            ).toEqual([Role.MANAGER]);
+        }
+    });
+
+    it('運用を書く口は @RBAC(EDITOR, MANAGER)', () => {
+        const reflector = new Reflector();
+        for (const m of [
             'postOperations',
             'deleteOperation',
+            'deleteOperations',
             'postCopyFromParent',
         ] as const) {
             expect(
                 reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
             ).toEqual([Role.EDITOR, Role.MANAGER]);
+        }
+    });
+
+    it('読み取りの口に @RBAC は無い', () => {
+        const reflector = new Reflector();
+        for (const m of [
+            'findMany',
+            'findHolidays',
+            'findOne',
+            'findOneBySpecificDate',
+            'findManyActiveBySpecificDate',
+        ] as const) {
+            expect(
+                reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
+            ).toBeUndefined();
         }
     });
 
@@ -121,12 +182,65 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         );
     });
 
-    it('GET /?kind は special 以外・parentCalendarId は uuid でなければ 422', async () => {
-        for (const q of ['kind=regular', 'kind=special&parentCalendarId=x']) {
+    it('GET /?kind は special・regular 以外・parentCalendarId は uuid でなければ 422', async () => {
+        for (const q of ['kind=foo', 'kind=special&parentCalendarId=x']) {
             expect(
                 (await request(app.getHttpServer()).get(`/?${q}`)).status,
             ).toBe(status);
         }
+    });
+
+    it('GET /?kind=regular は findManyRegular を返し、Cache-Control が no-store', async () => {
+        const body = [{ id: 'r1', dayPattern: 'weekday' }];
+        calendarService.findManyRegular.mockResolvedValue(body);
+        const res = await request(app.getHttpServer()).get(
+            '/?kind=regular&serviceName=x&fields[calendar]=name',
+        );
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual(body);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(calendarService.findManyRegular).toHaveBeenCalledWith();
+        expect(calendarService.findMany).not.toHaveBeenCalled();
+    });
+
+    it('GET / と ?kind=special は private, max-age=3600 のまま', async () => {
+        calendarService.findMany.mockResolvedValue([]);
+        service.findMany.mockResolvedValue([]);
+        for (const q of ['/', `/?kind=special&parentCalendarId=${PARENT}`]) {
+            const res = await request(app.getHttpServer()).get(q);
+            expect(res.status).toBe(200);
+            expect(res.headers['cache-control']).toBe('private, max-age=3600');
+        }
+    });
+
+    it('GET /holidays は from・to が必須で、3 年を超えると 422、/:id に取られない', async () => {
+        const body = [{ date: '2027-03-22', status: 'aligned' }];
+        calendarService.findHolidays.mockResolvedValue(body);
+        const ok = await request(app.getHttpServer()).get(
+            '/holidays?from=2027-01-01&to=2027-12-31',
+        );
+        expect(ok.status).toBe(200);
+        expect(ok.body).toEqual(body);
+        expect(ok.headers['cache-control']).toBe('no-store');
+        expect(calendarService.findHolidays).toHaveBeenCalledWith({
+            from: '2027-01-01',
+            to: '2027-12-31',
+        });
+        expect(calendarService.findOne).not.toHaveBeenCalled();
+
+        calendarService.findHolidays.mockClear();
+        for (const q of [
+            '',
+            '?from=2027-01-01',
+            '?to=2027-12-31',
+            '?from=2027-01-01&to=2030-01-01',
+            '?from=2027-12-31&to=2027-01-01',
+            '?from=2027-1-1&to=2027-12-31',
+        ]) {
+            const res = await request(app.getHttpServer()).get(`/holidays${q}`);
+            expect(res.status).toBe(status);
+        }
+        expect(calendarService.findHolidays).not.toHaveBeenCalled();
     });
 
     it('GET /:id は calendar の 1 件（/active より後ろで取り違えない）', async () => {
@@ -211,23 +325,34 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         expect(missing.status).toBe(status);
     });
 
-    it('POST /:id/operations は 201 で service.addOperations に渡す', async () => {
+    it('POST /:id/operations は 200 個まで通り、201 個は 422', async () => {
         const res = await request(app.getHttpServer())
             .post(`/${ID}/operations`)
             .send({ operationNumbers: ['91K'] });
         expect(res.status).toBe(201);
-        expect(service.addOperations).toHaveBeenCalledWith(ID, ['91K']);
+        expect(operationsService.addOperations).toHaveBeenCalledWith(ID, [
+            '91K',
+        ]);
+        const numbers = (n: number) =>
+            Array.from({ length: n }, (_, i) => `${i}`);
+        const max = await request(app.getHttpServer())
+            .post(`/${ID}/operations`)
+            .send({ operationNumbers: numbers(200) });
+        expect(max.status).toBe(201);
+        operationsService.addOperations.mockClear();
+        const over = await request(app.getHttpServer())
+            .post(`/${ID}/operations`)
+            .send({ operationNumbers: numbers(201) });
+        expect(over.status).toBe(status);
+        expect(operationsService.addOperations).not.toHaveBeenCalled();
     });
 
     it.each([
         ['空', { operationNumbers: [] }],
         ['無い', {}],
-        [
-            '51 個',
-            { operationNumbers: Array.from({ length: 51 }, (_, i) => `${i}`) },
-        ],
         ['空文字', { operationNumbers: [''] }],
         ['文字列でない', { operationNumbers: [1] }],
+        ['重なっている', { operationNumbers: ['91K', '91K'] }],
     ])(
         'POST /:id/operations は operationNumbers が%sなら 422',
         async (_l, body) => {
@@ -235,7 +360,7 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
                 .post(`/${ID}/operations`)
                 .send(body);
             expect(res.status).toBe(status);
-            expect(service.addOperations).not.toHaveBeenCalled();
+            expect(operationsService.addOperations).not.toHaveBeenCalled();
         },
     );
 
@@ -244,11 +369,49 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
             `/${ID}/operations/${PARENT}`,
         );
         expect(res.status).toBe(204);
-        expect(service.removeOperation).toHaveBeenCalledWith(ID, PARENT);
+        expect(operationsService.removeOperations).toHaveBeenCalledWith(ID, [
+            PARENT,
+        ]);
         const ng = await request(app.getHttpServer()).delete(
             `/${ID}/operations/x`,
         );
         expect(ng.status).toBe(status);
+    });
+
+    it('DELETE /:id/operations は body の operationIds を渡して 204、uuid でない・空は 422', async () => {
+        const res = await request(app.getHttpServer())
+            .delete(`/${ID}/operations`)
+            .send({ operationIds: [PARENT, ID] });
+        expect(res.status).toBe(204);
+        expect(operationsService.removeOperations).toHaveBeenCalledWith(ID, [
+            PARENT,
+            ID,
+        ]);
+        operationsService.removeOperations.mockClear();
+        const uuids = (n: number) =>
+            Array.from(
+                { length: n },
+                (_, i) =>
+                    `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+            );
+        const max = await request(app.getHttpServer())
+            .delete(`/${ID}/operations`)
+            .send({ operationIds: uuids(200) });
+        expect(max.status).toBe(204);
+        operationsService.removeOperations.mockClear();
+        for (const body of [
+            { operationIds: ['x'] },
+            { operationIds: [] },
+            {},
+            { operationIds: [PARENT, PARENT] },
+            { operationIds: uuids(201) },
+        ]) {
+            const ng = await request(app.getHttpServer())
+                .delete(`/${ID}/operations`)
+                .send(body);
+            expect(ng.status).toBe(status);
+        }
+        expect(operationsService.removeOperations).not.toHaveBeenCalled();
     });
 
     it('POST /:id/operations/copy-from-parent は 201、uuid でなければ 422', async () => {
@@ -261,5 +424,165 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
             '/x/operations/copy-from-parent',
         );
         expect(ng.status).toBe(status);
+    });
+    it('改正の口は @RBAC(MANAGER) だけ', () => {
+        const reflector = new Reflector();
+        for (const m of [
+            'postRevision',
+            'patchRevision',
+            'deleteRevision',
+        ] as const) {
+            expect(
+                reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
+            ).toEqual([Role.MANAGER]);
+        }
+    });
+
+    describe('改正の口', () => {
+        const validRevision = {
+            startDate: '2027-03-13',
+            copyOperations: true,
+            copyHolidays: false,
+        };
+
+        it('POST /revisions は 201、startDate が日付でない・copyOperations が無いと 422', async () => {
+            const ok = await request(app.getHttpServer())
+                .post('/revisions')
+                .send(validRevision);
+            expect(ok.status).toBe(201);
+            expect(regularService.createRevision).toHaveBeenCalledWith(
+                expect.objectContaining(validRevision),
+            );
+            for (const body of [
+                { ...validRevision, startDate: '2027-02-30' },
+                { ...validRevision, copyOperations: undefined },
+                { ...validRevision, copyHolidays: 'yes' },
+            ]) {
+                const ng = await request(app.getHttpServer())
+                    .post('/revisions')
+                    .send(body);
+                expect(ng.status).toBe(status);
+            }
+            expect(regularService.createRevision).toHaveBeenCalledTimes(1);
+        });
+
+        it('PATCH /revisions/:startDate は 200', async () => {
+            const ok = await request(app.getHttpServer())
+                .patch('/revisions/2027-03-13')
+                .send({ startDate: '2027-03-20' });
+            expect(ok.status).toBe(200);
+            expect(regularService.moveRevision).toHaveBeenCalledWith(
+                '2027-03-13',
+                expect.objectContaining({ startDate: '2027-03-20' }),
+            );
+            const ng = await request(app.getHttpServer())
+                .patch('/revisions/x')
+                .send({ startDate: '2027-03-20' });
+            expect(ng.status).toBe(status);
+            const ng2 = await request(app.getHttpServer())
+                .patch('/revisions/2027-03-13')
+                .send({ startDate: 'x' });
+            expect(ng2.status).toBe(status);
+        });
+
+        it('DELETE /revisions/:startDate は 204、:startDate が日付でなければ 422', async () => {
+            const ok = await request(app.getHttpServer()).delete(
+                '/revisions/2027-03-13',
+            );
+            expect(ok.status).toBe(204);
+            expect(regularService.cancelRevision).toHaveBeenCalledWith(
+                '2027-03-13',
+            );
+            const ng = await request(app.getHttpServer()).delete(
+                '/revisions/x',
+            );
+            expect(ng.status).toBe(status);
+            expect(regularService.cancelRevision).toHaveBeenCalledTimes(1);
+        });
+
+        it('/revisions が /:id に取られない', async () => {
+            // 取られると :id（uuid）の検証で 422 になる、または臨時の service が呼ばれる
+            await request(app.getHttpServer())
+                .post('/revisions')
+                .send(validRevision);
+            await request(app.getHttpServer())
+                .patch('/revisions/2027-03-13')
+                .send({ startDate: '2027-03-20' });
+            await request(app.getHttpServer()).delete('/revisions/2027-03-13');
+            expect(regularService.createRevision).toHaveBeenCalledTimes(1);
+            expect(regularService.moveRevision).toHaveBeenCalledTimes(1);
+            expect(regularService.cancelRevision).toHaveBeenCalledTimes(1);
+            expect(service.update).not.toHaveBeenCalled();
+            expect(service.deleteOneById).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('日付の口', () => {
+        it('日付の口は @RBAC(MANAGER)', () => {
+            const reflector = new Reflector();
+            for (const m of ['postDates', 'deleteDates'] as const) {
+                expect(
+                    reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
+                ).toEqual([Role.MANAGER]);
+            }
+        });
+
+        it('POST /:id/dates は 201、dates が空・401 個・日付でない項目は 422', async () => {
+            const ok = await request(app.getHttpServer())
+                .post(`/${ID}/dates`)
+                .send({ dates: [{ date: '2027-11-24', memo: 'テスト' }] });
+            expect(ok.status).toBe(201);
+            expect(datesService.addDates).toHaveBeenCalledWith(ID, [
+                { date: '2027-11-24', memo: 'テスト' },
+            ]);
+            datesService.addDates.mockClear();
+            const tooMany = Array.from({ length: 401 }, (_, i) => ({
+                date: `2027-${String((i % 12) + 1).padStart(2, '0')}-01`,
+            }));
+            for (const dates of [
+                [],
+                tooMany,
+                [{ date: 'x' }],
+                [{ date: '2027-02-30' }],
+                [{ date: '2027-11-24', memo: 1 }],
+            ]) {
+                const ng = await request(app.getHttpServer())
+                    .post(`/${ID}/dates`)
+                    .send({ dates });
+                expect(ng.status).toBe(status);
+            }
+            const badId = await request(app.getHttpServer())
+                .post('/not-a-uuid/dates')
+                .send({ dates: [{ date: '2027-11-24' }] });
+            expect(badId.status).toBe(status);
+            expect(datesService.addDates).not.toHaveBeenCalled();
+        });
+
+        it('DELETE /:id/dates は body の dates を渡して 204', async () => {
+            const res = await request(app.getHttpServer())
+                .delete(`/${ID}/dates`)
+                .send({ dates: ['2027-11-24', '2027-11-25'] });
+            expect(res.status).toBe(204);
+            expect(datesService.removeDates).toHaveBeenCalledWith(ID, [
+                '2027-11-24',
+                '2027-11-25',
+            ]);
+        });
+
+        it('DELETE /:id/dates の body が無いと 422', async () => {
+            const none = await request(app.getHttpServer()).delete(
+                `/${ID}/dates`,
+            );
+            expect(none.status).toBe(status);
+            const empty = await request(app.getHttpServer())
+                .delete(`/${ID}/dates`)
+                .send({ dates: [] });
+            expect(empty.status).toBe(status);
+            const bad = await request(app.getHttpServer())
+                .delete(`/${ID}/dates`)
+                .send({ dates: ['x'] });
+            expect(bad.status).toBe(status);
+            expect(datesService.removeDates).not.toHaveBeenCalled();
+        });
     });
 });

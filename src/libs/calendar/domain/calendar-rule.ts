@@ -93,3 +93,20 @@ export function buildCancellableRows(params: {
     }
     return rows;
 }
+
+export type DayPattern = 'weekday' | 'holiday' | 'other';
+
+/** 曜日の形。月〜金だけ true なら平日、土日だけ true なら土休日、それ以外は other */
+export function dayPatternOf(rule: CalendarRule): DayPattern {
+    const weekdays = [
+        rule.monday,
+        rule.tuesday,
+        rule.wednesday,
+        rule.thursday,
+        rule.friday,
+    ];
+    const weekend = [rule.saturday, rule.sunday];
+    if (weekdays.every(Boolean) && !weekend.some(Boolean)) return 'weekday';
+    if (weekend.every(Boolean) && !weekdays.some(Boolean)) return 'holiday';
+    return 'other';
+}

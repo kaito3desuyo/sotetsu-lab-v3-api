@@ -1,13 +1,18 @@
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import type { OperationMode } from './calendar-kind.js';
-import type { CalendarDateRow } from './calendar-rule.js';
 import {
     CancellableCalendar,
     type Calendar,
-    type RegularCalendar,
+    RegularCalendar,
     SpecialCalendar,
 } from './calendar.domain.js';
+import {
+    findCurrentPair,
+    findRevision,
+    previousDay,
+    type RevisionPair,
+} from './regular-revision.js';
 
 export interface TimetableSnapshot {
     /** 書き込みに関わる定期 */
@@ -40,6 +45,33 @@ export interface TimetableChanges {
      * （置き換えの臨時の親は 1 つだけ）
      */
     operationCopy?: { fromCalendarId: string; toCalendarId: string };
+    /** 改正で写した祝日の memo を、元の行から新しい行へ写す指示（形ごと） */
+    calendarDateMemoCopies?: {
+        fromCalendarId: string;
+        toCalendarId: string;
+        dates: string[];
+    }[];
+}
+
+export interface OperationUsage {
+    operationId: string;
+    operationNumber: string;
+    tripOperationListCount: number;
+    sightingCount: number;
+}
+
+export interface RevisionOutcome {
+    /** 新しい組（weekday・holiday の順） */
+    created: RegularCalendar[];
+    /** 終わりの日を動かした前の組（weekday・holiday の順） */
+    ended: RegularCalendar[];
+    /** 写した祝日の日。昇順・重なりなし */
+    copiedHolidayDates: string[];
+}
+
+interface PairIds {
+    weekdayId: string;
+    holidayId: string;
 }
 
 export interface SpecialPatch {
@@ -414,6 +446,146 @@ function finalize(
     };
 }
 
+function pairOf(snapshot: TimetableSnapshot, ids: PairIds): RevisionPair {
+    return {
+        weekday: findRegular(snapshot, ids.weekdayId),
+        holiday: findRegular(snapshot, ids.holidayId),
+    };
+}
+
+function assertSamePair(
+    actual: RevisionPair,
+    ids: PairIds,
+    message: string,
+): void {
+    if (
+        actual.weekday.id.value !== ids.weekdayId ||
+        actual.holiday.id.value !== ids.holidayId
+    ) {
+        throw new UseCaseError(message, { ids });
+    }
+}
+
+function sortedUnique(dates: Iterable<string>): string[] {
+    return [...new Set(dates)].sort();
+}
+
+function dateList(dates: readonly string[]): string {
+    return sortedUnique(dates).join(', ');
+}
+
+function rejectDates(message: string, dates: string[], ctx: object): never {
+    throw new UseCaseError(`${message}: ${dateList(dates)}`, {
+        ...ctx,
+        dates: sortedUnique(dates),
+    });
+}
+
+/** 日付をまとめて足す・消す（定期の行と臨時の運転日）。どれか 1 つでも断れば何も変えない */
+function changeDates(
+    snapshot: TimetableSnapshot,
+    input: { calendarId: string; dates: string[] },
+    mode: 'add' | 'remove',
+): TimetableChanges {
+    const { calendarId, dates } = input;
+    const ctx = { calendarId };
+    const work = begin(snapshot);
+    const regular = snapshot.regulars.find((r) => r.id.value === calendarId);
+    const special = regular ? undefined : work.specials.get(calendarId);
+    if (!regular && !special) {
+        throw new UseCaseError(
+            '日付を書けるのは定期ダイヤと臨時ダイヤだけです',
+            ctx,
+        );
+    }
+    const dup = dates.filter((d, i) => dates.indexOf(d) !== i);
+    if (dup.length > 0) rejectDates('同じ日付が重なっています', dup, ctx);
+
+    const have = new Set(
+        regular
+            ? regular.props.rows.map((r) => r.date)
+            : (special as SpecialCalendar).props.operatingDates,
+    );
+    if (mode === 'add') {
+        const exists = dates.filter((d) => have.has(d));
+        if (exists.length > 0) {
+            rejectDates('すでに日付があります', exists, ctx);
+        }
+    } else {
+        const missing = dates.filter((d) => !have.has(d));
+        if (missing.length > 0) {
+            rejectDates('日付がありません', missing, ctx);
+        }
+    }
+
+    if (regular) {
+        // 先に type を決める（other の定期はここで 422）
+        const type = regular.addedDateExceptionType();
+        if (mode === 'add') {
+            const { startDate, endDate } = regular.props.rule;
+            const outside = dates.filter(
+                (d) =>
+                    (startDate !== null && d < startDate) ||
+                    (endDate !== null && d > endDate),
+            );
+            if (outside.length > 0) {
+                rejectDates('ダイヤの期間の外の日付です', outside, ctx);
+            }
+            regular.replaceRows(
+                [
+                    ...regular.props.rows,
+                    ...dates.map((date) => ({ date, exceptionType: type })),
+                ].sort((a, b) =>
+                    a.date < b.date ? -1 : a.date > b.date ? 1 : 0,
+                ),
+            );
+        } else {
+            const drop = new Set(dates);
+            regular.replaceRows(
+                regular.props.rows.filter((r) => !drop.has(r.date)),
+            );
+        }
+        return finalize(work, { targetSpecialId: null });
+    }
+
+    const sp = special as SpecialCalendar;
+    const next =
+        mode === 'add'
+            ? [...sp.props.operatingDates, ...dates]
+            : sp.props.operatingDates.filter((d) => !dates.includes(d));
+    if (next.length === 0) {
+        throw new UseCaseError(
+            '運転日をすべては外せません。臨時ダイヤを消してください',
+            ctx,
+        );
+    }
+    sp.update({
+        operatingDates: next,
+        parents: sp.props.parentIds.map((id) => findRegular(snapshot, id)),
+    });
+    assertNoCrossModeClash(
+        snapshot,
+        sp,
+        snapshot.operationNumbers.get(calendarId) ?? [],
+    );
+    return finalize(work, { targetSpecialId: calendarId });
+}
+
+/** 組を親に持つ臨時の期間を、親から計算し直す（spec 7.15） */
+function recomputeSpecialPeriods(
+    work: Work,
+    parentIds: ReadonlySet<string>,
+): void {
+    for (const s of work.specials.values()) {
+        if (!s.props.parentIds.some((id) => parentIds.has(id))) continue;
+        s.update({
+            parents: s.props.parentIds.map((id) =>
+                findRegular(work.snapshot, id),
+            ),
+        });
+    }
+}
+
 /** 臨時・運休日つきの書き込みにまたがる決まり（spec 2・3）。I/O を持たない */
 export class TimetablePolicy {
     private constructor() {}
@@ -595,14 +767,20 @@ export class TimetablePolicy {
         return finalize(work, { targetSpecialId: specialId });
     }
 
-    static replaceRegularRows(
+    /** 定期の行か臨時の運転日に、日付をまとめて足す（定期は type を API が決める） */
+    static addDates(
         snapshot: TimetableSnapshot,
-        regularId: string,
-        rows: CalendarDateRow[],
+        input: { calendarId: string; dates: string[] },
     ): TimetableChanges {
-        const work = begin(snapshot);
-        findRegular(snapshot, regularId).replaceRows(rows);
-        return finalize(work, { targetSpecialId: null });
+        return changeDates(snapshot, input, 'add');
+    }
+
+    /** 定期の行か臨時の運転日から、日付をまとめて消す */
+    static removeDates(
+        snapshot: TimetableSnapshot,
+        input: { calendarId: string; dates: string[] },
+    ): TimetableChanges {
+        return changeDates(snapshot, input, 'remove');
     }
 
     /** 臨時に運用を足す。運用の id は呼び出し側が振る */
@@ -673,40 +851,99 @@ export class TimetablePolicy {
         };
     }
 
-    /** 臨時の運用を 1 つ消す。その運用が臨時のものかは呼び出し側が確かめる */
-    static removeOperation(
+    /** 定期に運用を足す。運用の id は呼び出し側が振る */
+    static addRegularOperations(
         snapshot: TimetableSnapshot,
-        input: {
-            specialId: string;
-            operationId: string;
-            usage: { tripOperationListCount: number; sightingCount: number };
-        },
+        input: { regularId: string; operationNumbers: string[] },
     ): TimetableChanges {
-        const work = begin(snapshot);
-        const sp = findSpecial(work, input.specialId);
-        if (
-            input.usage.tripOperationListCount > 0 ||
-            input.usage.sightingCount > 0
-        ) {
+        const regular = findRegular(snapshot, input.regularId);
+        const seen = new Set(snapshot.operationNumbers.get(regular.id.value));
+        const dup: string[] = [];
+        for (const n of input.operationNumbers) {
+            if (seen.has(n)) dup.push(n);
+            seen.add(n);
+        }
+        if (dup.length > 0) {
             throw new UseCaseError(
-                '運用の割り当てか目撃が残っている運用は消せません',
-                {
-                    calendarId: input.specialId,
-                    operationId: input.operationId,
-                    ...input.usage,
-                },
+                `同じダイヤの中で運用番号が重なっています: ${[...new Set(dup)].join(', ')}`,
+                { calendarId: input.regularId },
             );
         }
-        const changes = finalize(work, { targetSpecialId: input.specialId });
+        const children = snapshot.specials.filter((s) =>
+            s.props.parentIds.includes(input.regularId),
+        );
+        const clash = new Set(
+            children
+                .filter((s) => s.props.operationMode === 'append')
+                .flatMap(
+                    (s) => snapshot.operationNumbers.get(s.id.value) ?? [],
+                ),
+        );
+        const clashed = input.operationNumbers.filter((n) => clash.has(n));
+        if (clashed.length > 0) {
+            throw new UseCaseError(
+                `追加の臨時ダイヤと同じ運用番号は、親の定期ダイヤには足せません: ${clashed.join(', ')}`,
+                { calendarId: input.regularId },
+            );
+        }
         return {
-            ...changes,
+            saved: [],
+            deleted: [],
+            tripMoves: [],
             touchedCalendarIds: [
                 ...new Set([
-                    ...changes.touchedCalendarIds,
-                    ...sp.props.parentIds,
+                    input.regularId,
+                    ...children.map((s) => s.id.value),
                 ]),
             ],
-            operationIdsToDelete: [input.operationId],
+            operationsToCreate: input.operationNumbers.map((n) => ({
+                calendarId: input.regularId,
+                operationNumber: n,
+            })),
+        };
+    }
+
+    /**
+     * 定期か臨時の運用をまとめて消す。1 つでも列車か目撃が残っていれば何も消さずに断る。
+     * 運用がそのカレンダーのものかは呼び出し側が確かめる
+     */
+    static removeOperations(
+        snapshot: TimetableSnapshot,
+        input: { calendarId: string; operations: OperationUsage[] },
+    ): TimetableChanges {
+        const { calendarId } = input;
+        const regular = snapshot.regulars.find(
+            (r) => r.id.value === calendarId,
+        );
+        const special = regular
+            ? undefined
+            : snapshot.specials.find((s) => s.id.value === calendarId);
+        if (!regular && !special) {
+            throw new UseCaseError(
+                '運用を消せるのは定期ダイヤと臨時ダイヤだけです',
+                { calendarId },
+            );
+        }
+        const used = input.operations.filter(
+            (o) => o.tripOperationListCount > 0 || o.sightingCount > 0,
+        );
+        if (used.length > 0) {
+            throw new UseCaseError(
+                `列車か目撃が残っている運用は削除できません: ${used.map((o) => o.operationNumber).join(', ')}`,
+                { calendarId },
+            );
+        }
+        const related = special
+            ? special.props.parentIds
+            : snapshot.specials
+                  .filter((s) => s.props.parentIds.includes(calendarId))
+                  .map((s) => s.id.value);
+        return {
+            saved: [],
+            deleted: [],
+            tripMoves: [],
+            touchedCalendarIds: [...new Set([calendarId, ...related])],
+            operationIdsToDelete: input.operations.map((o) => o.operationId),
         };
     }
 
@@ -753,5 +990,285 @@ export class TimetablePolicy {
                 toCalendarId: input.specialId,
             },
         };
+    }
+
+    /** 今の組の次の改正（平日・土休日の新しい 2 行）を作る */
+    static createRevision(
+        snapshot: TimetableSnapshot,
+        input: {
+            currentIds: PairIds;
+            startDate: string;
+            today: string;
+            copyOperations: boolean;
+            copyHolidays: boolean;
+        },
+    ): { changes: TimetableChanges; revision: RevisionOutcome } {
+        const { startDate } = input;
+        if (startDate <= input.today) {
+            throw new UseCaseError(
+                '改正の始まりの日は今日より後にしてください',
+                {
+                    startDate,
+                },
+            );
+        }
+        assertSamePair(
+            findCurrentPair(snapshot.regulars),
+            input.currentIds,
+            '今の組が変わっています。開き直してください',
+        );
+        const current = pairOf(snapshot, input.currentIds);
+        for (const r of [current.weekday, current.holiday]) {
+            const start = r.props.rule.startDate;
+            if (start !== null && startDate <= start) {
+                throw new UseCaseError(
+                    '改正の始まりの日は、今の組の始まりの日より後にしてください',
+                    { calendarId: r.id.value, startDate },
+                );
+            }
+            if (r.props.rule.endDate !== null) {
+                throw new UseCaseError(
+                    '今の組に終わりの日が入っているため、改正を作れません',
+                    { calendarId: r.id.value },
+                );
+            }
+        }
+        const work = begin(snapshot);
+        const makeNext = (from: RegularCalendar): RegularCalendar =>
+            RegularCalendar.create({
+                serviceId: from.props.serviceId,
+                calendarName: from.props.calendarName,
+                rule: { ...from.props.rule, startDate, endDate: null },
+                rows: input.copyHolidays
+                    ? from.props.rows
+                          .filter((r) => r.date >= startDate)
+                          .map((r) => ({ ...r }))
+                    : [],
+            });
+        const created = [makeNext(current.weekday), makeNext(current.holiday)];
+        const ended = [current.weekday, current.holiday];
+        const dayBefore = previousDay(startDate);
+        for (const r of ended) r.changeEndDate(dayBefore);
+
+        const parentIds = new Set(ended.map((r) => r.id.value));
+        recomputeSpecialPeriods(work, parentIds);
+
+        const changes = finalize(work, {
+            targetSpecialId: null,
+            extraSaved: created,
+        });
+        if (input.copyOperations) {
+            changes.operationsToCreate = ended.flatMap((from, i) =>
+                (snapshot.operationNumbers.get(from.id.value) ?? []).map(
+                    (n) => ({
+                        calendarId: created[i].id.value,
+                        operationNumber: n,
+                    }),
+                ),
+            );
+        }
+        const copiedHolidayDates = sortedUnique(
+            created.flatMap((r) => r.props.rows.map((x) => x.date)),
+        );
+        if (input.copyHolidays) {
+            changes.calendarDateMemoCopies = ended
+                .map((from, i) => ({
+                    fromCalendarId: from.id.value,
+                    toCalendarId: created[i].id.value,
+                    dates: created[i].props.rows.map((x) => x.date).sort(),
+                }))
+                .filter((c) => c.dates.length > 0);
+        }
+        return { changes, revision: { created, ended, copiedHolidayDates } };
+    }
+
+    /** 改正の始まりの日を動かす（新しい組の start_date と前の組の end_date が一緒に動く） */
+    static moveRevision(
+        snapshot: TimetableSnapshot,
+        input: {
+            latestIds: PairIds;
+            previousIds: PairIds;
+            from: string;
+            to: string;
+            today: string;
+        },
+    ): { changes: TimetableChanges; revision: RevisionOutcome } {
+        const { from, to } = input;
+        if (from <= input.today || to <= input.today) {
+            throw new UseCaseError(
+                '改正の日を動かせるのは、動かす前と後のどちらも今日より後のときだけです',
+                { from, to },
+            );
+        }
+        if (to === from) {
+            throw new UseCaseError('動かす先が今の日と同じです', { from, to });
+        }
+        const found = findRevision(snapshot.regulars, from);
+        assertSamePair(
+            found.latest,
+            input.latestIds,
+            '新しい組が変わっています。開き直してください',
+        );
+        assertSamePair(
+            found.previous,
+            input.previousIds,
+            '前の組が変わっています。開き直してください',
+        );
+        const { latest, previous } = found;
+        for (const r of [previous.weekday, previous.holiday]) {
+            const start = r.props.rule.startDate;
+            if (start !== null && to <= start) {
+                throw new UseCaseError(
+                    '動かす先は、前の組の始まりの日より後にしてください',
+                    { calendarId: r.id.value, to },
+                );
+            }
+        }
+        const work = begin(snapshot);
+        const newer = [latest.weekday, latest.holiday];
+        const older = [previous.weekday, previous.holiday];
+        const copies: NonNullable<TimetableChanges['calendarDateMemoCopies']> =
+            [];
+        const copiedDates: string[] = [];
+        for (let i = 0; i < 2; i++) {
+            newer[i].changeStartDate(to);
+            older[i].changeEndDate(previousDay(to));
+            if (to < from) {
+                const have = new Set(newer[i].props.rows.map((r) => r.date));
+                const add = older[i].props.rows.filter(
+                    (r) => r.date >= to && r.date < from && !have.has(r.date),
+                );
+                if (add.length > 0) {
+                    newer[i].replaceRows(
+                        [...newer[i].props.rows, ...add].sort((a, b) =>
+                            a.date < b.date ? -1 : a.date > b.date ? 1 : 0,
+                        ),
+                    );
+                    copies.push({
+                        fromCalendarId: older[i].id.value,
+                        toCalendarId: newer[i].id.value,
+                        dates: add.map((r) => r.date).sort(),
+                    });
+                    copiedDates.push(...add.map((r) => r.date));
+                }
+            }
+            if (to > from) {
+                // 後ろへ動かすと [from, to) は前の組になる。新しい組にだけある祝日を前の組へ写す
+                const have = new Set(older[i].props.rows.map((r) => r.date));
+                const type = older[i].addedDateExceptionType();
+                const add = newer[i].props.rows
+                    .filter(
+                        (r) =>
+                            r.date >= from && r.date < to && !have.has(r.date),
+                    )
+                    .map((r) => ({ date: r.date, exceptionType: type }));
+                if (add.length > 0) {
+                    older[i].replaceRows(
+                        [...older[i].props.rows, ...add].sort((a, b) =>
+                            a.date < b.date ? -1 : a.date > b.date ? 1 : 0,
+                        ),
+                    );
+                    copies.push({
+                        fromCalendarId: newer[i].id.value,
+                        toCalendarId: older[i].id.value,
+                        dates: add.map((r) => r.date).sort(),
+                    });
+                    copiedDates.push(...add.map((r) => r.date));
+                }
+            }
+        }
+        recomputeSpecialPeriods(
+            work,
+            new Set([...newer, ...older].map((r) => r.id.value)),
+        );
+        const changes = finalize(work, { targetSpecialId: null });
+        if (copies.length > 0) changes.calendarDateMemoCopies = copies;
+        return {
+            changes,
+            revision: {
+                created: newer,
+                ended: older,
+                copiedHolidayDates: sortedUnique(copiedDates),
+            },
+        };
+    }
+
+    /** まだ始まっていない改正を取り消す（新しい組を消し、前の組の end_date を NULL に戻す） */
+    static cancelRevision(
+        snapshot: TimetableSnapshot,
+        input: {
+            latestIds: PairIds;
+            previousIds: PairIds;
+            startDate: string;
+            today: string;
+            usage: {
+                tripCount: number;
+                tripOperationListCount: number;
+                sightingCount: number;
+            };
+        },
+    ): TimetableChanges {
+        const { startDate, usage } = input;
+        if (startDate <= input.today) {
+            throw new UseCaseError('すでに始まっている改正は取り消せません', {
+                startDate,
+            });
+        }
+        const found = findRevision(snapshot.regulars, startDate);
+        assertSamePair(
+            found.latest,
+            input.latestIds,
+            '新しい組が変わっています。開き直してください',
+        );
+        assertSamePair(
+            found.previous,
+            input.previousIds,
+            '前の組が変わっています。開き直してください',
+        );
+        if (usage.tripCount > 0) {
+            throw new UseCaseError('列車が残っている改正は取り消せません', {
+                startDate,
+                tripCount: usage.tripCount,
+            });
+        }
+        const doomed = [found.latest.weekday, found.latest.holiday];
+        const doomedIds = new Set(doomed.map((r) => r.id.value));
+        if (
+            snapshot.specials.some((s) =>
+                s.props.parentIds.some((id) => doomedIds.has(id)),
+            ) ||
+            snapshot.cancellables.some((c) => doomedIds.has(c.props.parentId))
+        ) {
+            throw new UseCaseError(
+                '臨時ダイヤか運休日つきのダイヤが残っている改正は取り消せません',
+                { startDate },
+            );
+        }
+        if (usage.sightingCount > 0) {
+            throw new UseCaseError('目撃が残っている改正は取り消せません', {
+                startDate,
+                sightingCount: usage.sightingCount,
+            });
+        }
+        if (usage.tripOperationListCount > 0) {
+            throw new UseCaseError(
+                '運用の割り当てが残っている改正は取り消せません',
+                {
+                    startDate,
+                    tripOperationListCount: usage.tripOperationListCount,
+                },
+            );
+        }
+        const work = begin(snapshot);
+        found.previous.weekday.changeEndDate(null);
+        found.previous.holiday.changeEndDate(null);
+        recomputeSpecialPeriods(
+            work,
+            new Set([
+                found.previous.weekday.id.value,
+                found.previous.holiday.id.value,
+            ]),
+        );
+        return finalize(work, { targetSpecialId: null, extraDeleted: doomed });
     }
 }

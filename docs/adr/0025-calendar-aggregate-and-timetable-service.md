@@ -41,6 +41,7 @@
         - `PUT /v3/special-timetables/:id/replaced-trips`
     - ADR-0027 で、これらの口を `/v3/calendars` の下へ移した（`/v3/special-timetables` は無い）。以下は当時の記録。
     - `POST /v3/calendar-dates` と `DELETE /v3/calendar-dates/:id` は、臨時と運休日つきには 422 を返す。定期には `TimetablePolicy` を通す。
+    - `/calendar-dates` の書き込みの段は、ADR-0028 で置き換えた（日付は `/v3/calendars/:id/dates` で書き、`/v3/calendar-dates` の書き込みの口は消した）。
 7. **失効は `calendar:<id>` だけを使う。** 書き込みに関わったカレンダーとその親の `calendar:<id>` を失効させる。`calendar-date:<日付>` のタグは作らない。日付で開くページは、その日に有効なカレンダーすべての `calendar:<id>` を付ける。その日の定期は必ず含まれるので、臨時や運休日つきの運転日を足した日も外した日も、親の定期のタグで捨てられる。日付ごとにタグを送らずに済む。親のタグを捨てると親の時刻表のページも捨てるが、書き込みはまれなので構わない。
     - 例外が 1 つある。`POST /v3/calendar-dates` と `DELETE /v3/calendar-dates/:id` は、過ぎた日の行なら `sighting-date:<日付>` のタグも送る。過去の運用情報のページは、その日のダイヤを `calendar_dates` も見て引くためである。
     - 限界が 1 つある。ある日に有効でなかった定期 R に、その日の type1 を足したとき、その日のページは捨てられない。そのページには R のタグが付いていないからである。この穴はこの branch より前からあり、ここでは直さない。
@@ -65,6 +66,7 @@
         - 済み。ADR-0027 で、臨時ダイヤの下の口として足した。
     - 手で入れる運休日（`PUT /v3/trips/:id/removed-dates`）
     - SQL で変えた定期ダイヤの曜日・期間を、運休日つきの写しや臨時の期間へ反映すること。API に口が無いので、この段では追わない。
+        - 改正の口では、ADR-0028 で追う。
 
 ## 出すときの注意
 

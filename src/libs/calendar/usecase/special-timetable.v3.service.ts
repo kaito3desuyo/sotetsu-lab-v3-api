@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
@@ -187,74 +187,6 @@ export class SpecialTimetableV3Service {
         });
         await this.#afterCommit(changes);
         return this.#getOne(id);
-    }
-
-    async addOperations(
-        id: string,
-        operationNumbers: string[],
-    ): Promise<OperationDetailsDto[]> {
-        const { changes, created } = await this.dataSource.transaction(
-            async (manager) => {
-                await lockTimetableWrites(manager);
-                const current = await this.#findSpecial(manager, id);
-                const snapshot = await this.snapshotLoader.load(
-                    manager,
-                    current.props.parentIds,
-                    { dates: current.props.operatingDates },
-                );
-                const result = TimetablePolicy.addOperations(snapshot, {
-                    specialId: id,
-                    operationNumbers,
-                });
-                await this.#persist(manager, result);
-                const models = await this.operationCommand.insertMany(
-                    manager,
-                    result.operationsToCreate ?? [],
-                );
-                return { changes: result, created: models };
-            },
-        );
-        await this.#afterCommit(changes);
-        return OperationsDtoBuilder.buildFromModel(created);
-    }
-
-    async removeOperation(id: string, operationId: string): Promise<void> {
-        const changes = await this.dataSource.transaction(async (manager) => {
-            await lockTimetableWrites(manager);
-            const current = await this.#findSpecial(manager, id);
-            // 先に snapshot を読む（advisory lock → 定期の行の FOR UPDATE の順を守る）。
-            // そのあとで運用の行を FOR UPDATE で押さえてから使用数を数える。押さえないと、数えたあとに
-            // 目撃が投稿されて、消すときに外部キー違反（500）になる。押さえれば投稿側が待つ
-            const snapshot = await this.snapshotLoader.load(
-                manager,
-                current.props.parentIds,
-                { dates: current.props.operatingDates },
-            );
-            const operation = await this.operationCommand.findById(
-                manager,
-                operationId,
-                { lock: true },
-            );
-            if (!operation || operation.calendarId !== id) {
-                throw new NotFoundException('運用が見つかりません');
-            }
-            const usage = await this.operationCommand.countUsage(
-                manager,
-                operationId,
-            );
-            const result = TimetablePolicy.removeOperation(snapshot, {
-                specialId: id,
-                operationId,
-                usage,
-            });
-            await this.#persist(manager, result);
-            await this.operationCommand.deleteByIds(
-                manager,
-                result.operationIdsToDelete ?? [],
-            );
-            return result;
-        });
-        await this.#afterCommit(changes);
     }
 
     async copyOperationsFromParent(id: string): Promise<OperationDetailsDto[]> {

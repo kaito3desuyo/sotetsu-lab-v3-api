@@ -75,4 +75,17 @@ describe('CalendarDateV3Controller（一覧の検証）', () => {
         expect(res.status).toBe(validationPipeOptions.errorHttpStatusCode);
         expect(service.findMany).not.toHaveBeenCalled();
     });
+
+    it('POST / と DELETE /:id は無い（404）', async () => {
+        const post = await request(app.getHttpServer()).post('/').send({
+            calendarId: CALENDAR_ID,
+            date: '2027-01-01',
+            exceptionType: 1,
+        });
+        expect(post.status).toBe(404);
+        const del = await request(app.getHttpServer()).delete(
+            `/${CALENDAR_ID}`,
+        );
+        expect(del.status).toBe(404);
+    });
 });
