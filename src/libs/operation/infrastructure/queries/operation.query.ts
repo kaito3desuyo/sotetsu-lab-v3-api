@@ -2,7 +2,9 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import dayjs from 'dayjs';
 import omit from 'just-omit';
-import { FindManyOptions, Repository } from 'typeorm';
+import { FindManyOptions, Repository, SelectQueryBuilder } from 'typeorm';
+import { CalendarSpecialSettingModel } from '../../../calendar/infrastructure/models/calendar-special-setting.model.js';
+import { TripModel } from '../../../trip/infrastructure/models/trip.model.js';
 import type { Selection } from '../../../../core/utils/selection/parse-selection.js';
 import { selectColumns } from '../../../../core/utils/selection/select-columns.js';
 import { serializeSelection } from '../../../../core/utils/selection/serialize-selection.js';
@@ -218,18 +220,41 @@ export class OperationQuery {
             }>();
     }
 
+    /**
+     * 運用の列車一覧の結合条件。運用のダイヤとは別の臨時ダイヤに属する列車の行を外す
+     * （臨時の列車は、親の定期の運用に trip_operation_lists でつながる。ADR-0027）。
+     * 運用のダイヤそのものの列車、運休日つき（臨時でない）ダイヤの列車、calendar_id が null の列車は残す。
+     * 列車が全部外れた運用も返すため、WHERE でなく結合の ON に入れる。
+     */
+    #notOtherSpecialTrip(qb: SelectQueryBuilder<OperationModel>): string {
+        const sub = qb
+            .subQuery()
+            .select('1')
+            .from(TripModel, 'otherTrip')
+            .innerJoin(
+                CalendarSpecialSettingModel,
+                'otherSetting',
+                'otherSetting.calendarId = otherTrip.calendarId',
+            )
+            .where('otherTrip.id = tripOperationLists.tripId')
+            .andWhere('otherTrip.calendarId <> operation.calendarId')
+            .getQuery();
+        return `NOT EXISTS ${sub}`;
+    }
+
     async findOneWithTrips(params: {
         operationId: string;
     }): Promise<OperationWithTripsDto | null> {
         const { operationId } = params;
 
-        const model = await this.operationRepository
-            .createQueryBuilder('operation')
+        const qb = this.operationRepository.createQueryBuilder('operation');
+        const model = await qb
             .select('operation')
             .leftJoinAndSelect('operation.calendar', 'calendar')
             .leftJoinAndSelect(
                 'operation.tripOperationLists',
                 'tripOperationLists',
+                this.#notOtherSpecialTrip(qb),
             )
             .leftJoinAndSelect('tripOperationLists.trip', 'trip')
             .leftJoinAndSelect('trip.tripClass', 'tripClass')
@@ -264,13 +289,14 @@ export class OperationQuery {
     }): Promise<OperationWithTripsDto[]> {
         const { calendarId } = params;
 
-        const models = await this.operationRepository
-            .createQueryBuilder('operation')
+        const qb = this.operationRepository.createQueryBuilder('operation');
+        const models = await qb
             .select('operation')
             .leftJoinAndSelect('operation.calendar', 'calendar')
             .leftJoinAndSelect(
                 'operation.tripOperationLists',
                 'tripOperationLists',
+                this.#notOtherSpecialTrip(qb),
             )
             .leftJoinAndSelect('tripOperationLists.trip', 'trip')
             .leftJoinAndSelect('trip.tripClass', 'tripClass')
@@ -318,7 +344,11 @@ export class OperationQuery {
             );
         }
         if (selection.paths.has('trips')) {
-            qb.leftJoin('operation.tripOperationLists', 'tripOperationLists')
+            qb.leftJoin(
+                'operation.tripOperationLists',
+                'tripOperationLists',
+                this.#notOtherSpecialTrip(qb),
+            )
                 .addSelect(
                     selectColumns('tripOperationLists', trips, selection),
                 )
