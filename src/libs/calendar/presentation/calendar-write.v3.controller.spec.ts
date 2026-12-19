@@ -51,9 +51,10 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
     const operationsService = {
         addOperations: vi.fn(),
         removeOperations: vi.fn(),
+        replaceOperations: vi.fn(),
     };
 
-    const datesService = { addDates: vi.fn(), removeDates: vi.fn() };
+    const datesService = { replaceDates: vi.fn() };
 
     const regularService = {
         createRevision: vi.fn(),
@@ -110,8 +111,8 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         regularService.createRevision.mockResolvedValue({ created: [] });
         regularService.moveRevision.mockResolvedValue({ created: [] });
         regularService.cancelRevision.mockResolvedValue(undefined);
-        datesService.addDates.mockResolvedValue([]);
-        datesService.removeDates.mockResolvedValue(undefined);
+        operationsService.replaceOperations.mockResolvedValue(undefined);
+        datesService.replaceDates.mockResolvedValue(undefined);
     });
 
     const status = validationPipeOptions.errorHttpStatusCode;
@@ -126,8 +127,7 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
             'postRevision',
             'patchRevision',
             'deleteRevision',
-            'postDates',
-            'deleteDates',
+            'putDates',
         ] as const) {
             expect(
                 reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
@@ -140,7 +140,7 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         for (const m of [
             'postOperations',
             'deleteOperation',
-            'deleteOperations',
+            'putOperations',
             'postCopyFromParent',
         ] as const) {
             expect(
@@ -378,40 +378,56 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         expect(ng.status).toBe(status);
     });
 
-    it('DELETE /:id/operations は body の operationIds を渡して 204、uuid でない・空は 422', async () => {
+    it('PUT /:id/operations は一覧を渡して 204、500 個まで通り、空も通る', async () => {
         const res = await request(app.getHttpServer())
-            .delete(`/${ID}/operations`)
-            .send({ operationIds: [PARENT, ID] });
+            .put(`/${ID}/operations`)
+            .send({ operationNumbers: ['91K', '92K'] });
         expect(res.status).toBe(204);
-        expect(operationsService.removeOperations).toHaveBeenCalledWith(ID, [
-            PARENT,
-            ID,
+        expect(operationsService.replaceOperations).toHaveBeenCalledWith(ID, [
+            '91K',
+            '92K',
         ]);
-        operationsService.removeOperations.mockClear();
-        const uuids = (n: number) =>
-            Array.from(
-                { length: n },
-                (_, i) =>
-                    `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
-            );
+        const empty = await request(app.getHttpServer())
+            .put(`/${ID}/operations`)
+            .send({ operationNumbers: [] });
+        expect(empty.status).toBe(204);
+        const numbers = (n: number) =>
+            Array.from({ length: n }, (_, i) => `${i}`);
         const max = await request(app.getHttpServer())
-            .delete(`/${ID}/operations`)
-            .send({ operationIds: uuids(200) });
+            .put(`/${ID}/operations`)
+            .send({ operationNumbers: numbers(500) });
         expect(max.status).toBe(204);
-        operationsService.removeOperations.mockClear();
+        operationsService.replaceOperations.mockClear();
         for (const body of [
-            { operationIds: ['x'] },
-            { operationIds: [] },
+            { operationNumbers: numbers(501) },
             {},
-            { operationIds: [PARENT, PARENT] },
-            { operationIds: uuids(201) },
+            { operationNumbers: [''] },
+            { operationNumbers: [1] },
+            { operationNumbers: ['91K', '91K'] },
+            { operationNumbers: ['a b'] },
         ]) {
             const ng = await request(app.getHttpServer())
-                .delete(`/${ID}/operations`)
+                .put(`/${ID}/operations`)
                 .send(body);
             expect(ng.status).toBe(status);
         }
-        expect(operationsService.removeOperations).not.toHaveBeenCalled();
+        expect(operationsService.replaceOperations).not.toHaveBeenCalled();
+    });
+
+    it('本文付きの DELETE /:id/operations と POST/DELETE /:id/dates の口は無い', async () => {
+        for (const res of [
+            await request(app.getHttpServer())
+                .delete(`/${ID}/operations`)
+                .send({ operationIds: [PARENT] }),
+            await request(app.getHttpServer())
+                .post(`/${ID}/dates`)
+                .send({ dates: [{ date: '2027-11-24' }] }),
+            await request(app.getHttpServer())
+                .delete(`/${ID}/dates`)
+                .send({ dates: ['2027-11-24'] }),
+        ]) {
+            expect(res.status).toBe(404);
+        }
     });
 
     it('POST /:id/operations/copy-from-parent は 201、uuid でなければ 422', async () => {
@@ -520,69 +536,64 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
     describe('日付の口', () => {
         it('日付の口は @RBAC(MANAGER)', () => {
             const reflector = new Reflector();
-            for (const m of ['postDates', 'deleteDates'] as const) {
+            for (const m of ['putDates'] as const) {
                 expect(
                     reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
                 ).toEqual([Role.MANAGER]);
             }
         });
 
-        it('POST /:id/dates は 201、dates が空・401 個・日付でない項目は 422', async () => {
+        it('PUT /:id/dates は一覧を渡して 204、空・null の memo も通る', async () => {
             const ok = await request(app.getHttpServer())
-                .post(`/${ID}/dates`)
-                .send({ dates: [{ date: '2027-11-24', memo: 'テスト' }] });
-            expect(ok.status).toBe(201);
-            expect(datesService.addDates).toHaveBeenCalledWith(ID, [
+                .put(`/${ID}/dates`)
+                .send({
+                    dates: [
+                        { date: '2027-11-24', memo: 'テスト' },
+                        { date: '2027-11-25', memo: null },
+                        { date: '2027-11-26' },
+                    ],
+                });
+            expect(ok.status).toBe(204);
+            expect(datesService.replaceDates).toHaveBeenCalledWith(ID, [
                 { date: '2027-11-24', memo: 'テスト' },
+                { date: '2027-11-25', memo: null },
+                { date: '2027-11-26' },
             ]);
-            datesService.addDates.mockClear();
-            const tooMany = Array.from({ length: 401 }, (_, i) => ({
-                date: `2027-${String((i % 12) + 1).padStart(2, '0')}-01`,
+            const empty = await request(app.getHttpServer())
+                .put(`/${ID}/dates`)
+                .send({ dates: [] });
+            expect(empty.status).toBe(204);
+            const max = Array.from({ length: 1000 }, (_, i) => ({
+                date: `2027-01-${String((i % 28) + 1).padStart(2, '0')}`,
             }));
-            for (const dates of [
-                [],
-                tooMany,
-                [{ date: 'x' }],
-                [{ date: '2027-02-30' }],
-                [{ date: '2027-11-24', memo: 1 }],
+            const okMax = await request(app.getHttpServer())
+                .put(`/${ID}/dates`)
+                .send({ dates: max });
+            expect(okMax.status).toBe(204);
+        });
+
+        it('PUT /:id/dates は 1001 個・日付でない項目・body 無しは 422', async () => {
+            datesService.replaceDates.mockClear();
+            const tooMany = Array.from({ length: 1001 }, () => ({
+                date: '2027-01-01',
+            }));
+            for (const body of [
+                { dates: tooMany },
+                { dates: [{ date: 'x' }] },
+                { dates: [{ date: '2027-02-30' }] },
+                { dates: [{ date: '2027-11-24', memo: 1 }] },
+                {},
             ]) {
                 const ng = await request(app.getHttpServer())
-                    .post(`/${ID}/dates`)
-                    .send({ dates });
+                    .put(`/${ID}/dates`)
+                    .send(body);
                 expect(ng.status).toBe(status);
             }
             const badId = await request(app.getHttpServer())
-                .post('/not-a-uuid/dates')
-                .send({ dates: [{ date: '2027-11-24' }] });
-            expect(badId.status).toBe(status);
-            expect(datesService.addDates).not.toHaveBeenCalled();
-        });
-
-        it('DELETE /:id/dates は body の dates を渡して 204', async () => {
-            const res = await request(app.getHttpServer())
-                .delete(`/${ID}/dates`)
-                .send({ dates: ['2027-11-24', '2027-11-25'] });
-            expect(res.status).toBe(204);
-            expect(datesService.removeDates).toHaveBeenCalledWith(ID, [
-                '2027-11-24',
-                '2027-11-25',
-            ]);
-        });
-
-        it('DELETE /:id/dates の body が無いと 422', async () => {
-            const none = await request(app.getHttpServer()).delete(
-                `/${ID}/dates`,
-            );
-            expect(none.status).toBe(status);
-            const empty = await request(app.getHttpServer())
-                .delete(`/${ID}/dates`)
+                .put('/not-a-uuid/dates')
                 .send({ dates: [] });
-            expect(empty.status).toBe(status);
-            const bad = await request(app.getHttpServer())
-                .delete(`/${ID}/dates`)
-                .send({ dates: ['x'] });
-            expect(bad.status).toBe(status);
-            expect(datesService.removeDates).not.toHaveBeenCalled();
+            expect(badId.status).toBe(status);
+            expect(datesService.replaceDates).not.toHaveBeenCalled();
         });
     });
 });

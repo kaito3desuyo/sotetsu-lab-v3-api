@@ -9,15 +9,14 @@ import {
 } from '../domain/timetable-policy.domain.js';
 import { CalendarDateCommand } from '../infrastructure/command/calendar-date.command.js';
 import { CalendarRepository } from '../infrastructure/repositories/calendar.repository.js';
-import { CalendarDateDetailsDto } from './dtos/calendar-date-details.dto.js';
 import { persistTimetableChanges } from './persist-timetable-changes.js';
 import { TimetableCommitEffects } from './timetable-commit-effects.js';
 import { TimetableSnapshotLoader } from './timetable-snapshot.loader.js';
 import { lockTimetableWrites } from './timetable-write-lock.js';
 
 /**
- * 定期の行・臨時の運転日に、日付をまとめて足す・消す。どちらも 1 トランザクションで、
- * ロック → 種類を見る → snapshot → TimetablePolicy → 書く の順。失効と socket への合図はコミットのあとだけ。
+ * 定期の行・臨時の運転日に、日付を一覧どおりに置き換える。1 トランザクションで、
+ * ロック → 種類を見る → 今の行 → snapshot → TimetablePolicy → 書く の順。失効と socket への合図はコミットのあとだけ。
  */
 @Injectable()
 export class CalendarDatesV3Service {
@@ -30,70 +29,84 @@ export class CalendarDatesV3Service {
         private readonly commitEffects: TimetableCommitEffects,
     ) {}
 
-    async addDates(
+    /**
+     * そのダイヤの日付を、渡した一覧どおりにする。今の行と比べて、足す日・消す日・memo が変わる日を出し、
+     * 1 トランザクションで書く。検査（TimetablePolicy）は書き終えた後の状態に対して 1 回だけ。
+     * memo を省くか null にした日は memo を空にする。変わる日が無ければ何も書かず、失効もしない
+     */
+    async replaceDates(
         calendarId: string,
-        items: { date: string; memo?: string }[],
-    ): Promise<CalendarDateDetailsDto[]> {
+        items: { date: string; memo?: string | null }[],
+    ): Promise<void> {
         const dates = items.map((i) => i.date);
-        const { rows, changes } = await this.dataSource.transaction(
-            async (manager) => {
-                const snapshot = await this.#lockAndLoad(
-                    manager,
-                    calendarId,
-                    dates,
-                );
-                const changes = TimetablePolicy.addDates(snapshot, {
-                    calendarId,
-                    dates,
-                });
-                await this.#persist(manager, changes);
-                const memos = items.flatMap((i) =>
-                    i.memo === undefined
-                        ? []
-                        : [{ date: i.date, memo: i.memo }],
-                );
-                if (memos.length > 0) {
-                    await this.calendarDateCommand.setMemos(
-                        manager,
-                        calendarId,
-                        memos,
-                    );
-                }
-                const rows = await this.calendarDateCommand.findRowsByKeys(
-                    manager,
-                    calendarId,
-                    dates,
-                );
-                return { rows, changes };
-            },
-        );
-        await this.commitEffects.afterCommit(changes, { pastDates: dates });
-        return rows;
-    }
-
-    async removeDates(calendarId: string, dates: string[]): Promise<void> {
-        const changes = await this.dataSource.transaction(async (manager) => {
-            const snapshot = await this.#lockAndLoad(
+        const result = await this.dataSource.transaction(async (manager) => {
+            const regularIds = await this.#lockAndFindParents(
                 manager,
                 calendarId,
-                dates,
             );
-            const changes = TimetablePolicy.removeDates(snapshot, {
+            const current = await this.calendarDateCommand.findRowsByCalendarId(
+                manager,
+                calendarId,
+            );
+            const currentMemos = new Map(current.map((r) => [r.date, r.memo]));
+            const wanted = new Set(dates);
+            const added = dates.filter((d) => !currentMemos.has(d));
+            const removed = current
+                .map((r) => r.date)
+                .filter((d) => !wanted.has(d));
+            const memoChanges = items.flatMap((i) => {
+                const memo = i.memo ?? null;
+                return memo === (currentMemos.get(i.date) ?? null)
+                    ? []
+                    : [{ date: i.date, memo }];
+            });
+            const snapshot = await this.snapshotLoader.load(
+                manager,
+                regularIds,
+                { dates: [...new Set([...dates, ...currentMemos.keys()])] },
+            );
+            const changes = TimetablePolicy.replaceDates(snapshot, {
                 calendarId,
                 dates,
             });
+            if (
+                added.length === 0 &&
+                removed.length === 0 &&
+                memoChanges.length === 0
+            ) {
+                return null;
+            }
             await this.#persist(manager, changes);
-            return changes;
+            if (memoChanges.length > 0) {
+                await this.calendarDateCommand.setMemos(
+                    manager,
+                    calendarId,
+                    memoChanges,
+                );
+            }
+            return {
+                changes,
+                pastDates: [
+                    ...new Set([
+                        ...added,
+                        ...removed,
+                        ...memoChanges.map((m) => m.date),
+                    ]),
+                ],
+            };
         });
-        await this.commitEffects.afterCommit(changes, { pastDates: dates });
+        if (result) {
+            await this.commitEffects.afterCommit(result.changes, {
+                pastDates: result.pastDates,
+            });
+        }
     }
 
-    /** ロック → 種類を見る → snapshot。定期なら自分、臨時なら親の id で読む */
-    async #lockAndLoad(
+    /** ロック → 種類を見る。snapshot を読む定期の id を返す（定期なら自分、臨時なら親） */
+    async #lockAndFindParents(
         manager: EntityManager,
         calendarId: string,
-        dates: string[],
-    ) {
+    ): Promise<string[]> {
         await lockTimetableWrites(manager);
         const calendar = await this.calendarRepository.findById(
             manager,
@@ -104,17 +117,15 @@ export class CalendarDatesV3Service {
                 calendarId,
             });
         }
-        let regularIds: string[];
         if (calendar instanceof RegularCalendar) {
-            regularIds = [calendar.id.value];
-        } else if (calendar instanceof SpecialCalendar) {
-            regularIds = [...calendar.props.parentIds];
-        } else {
-            throw new UseCaseError('運休日つきダイヤには日付を書けません', {
-                calendarId,
-            });
+            return [calendar.id.value];
         }
-        return this.snapshotLoader.load(manager, regularIds, { dates });
+        if (calendar instanceof SpecialCalendar) {
+            return [...calendar.props.parentIds];
+        }
+        throw new UseCaseError('運休日つきダイヤには日付を書けません', {
+            calendarId,
+        });
     }
 
     #persist(manager: EntityManager, changes: TimetableChanges): Promise<void> {

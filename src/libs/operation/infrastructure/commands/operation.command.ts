@@ -142,6 +142,22 @@ export class OperationCommand {
         return (await qb.getMany()).map((o) => o.id);
     }
 
+    /** そのカレンダーの運用の行。id の昇順。lock なら FOR UPDATE で押さえる（目撃の投稿と競らせない） */
+    async findByCalendarId(
+        manager: EntityManager,
+        calendarId: string,
+        options: { lock?: boolean } = {},
+    ): Promise<OperationModel[]> {
+        const qb = manager
+            .createQueryBuilder(OperationModel, 'o')
+            .where('o.calendarId = :calendarId', { calendarId })
+            .orderBy('o.id', 'ASC');
+        if (options.lock) {
+            qb.setLock('pessimistic_write');
+        }
+        return qb.getMany();
+    }
+
     /** 渡した運用に付いている目撃の数 */
     async countSightingsByOperationIds(
         manager: EntityManager,
