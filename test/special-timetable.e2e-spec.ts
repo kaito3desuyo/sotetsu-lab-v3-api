@@ -2,9 +2,11 @@ import { DataSource, EntityManager, QueryRunner } from 'typeorm';
 import { DataSourceConfig } from '../src/core/configs/database.config.js';
 import { RegularCalendar } from '../src/libs/calendar/domain/calendar.domain.js';
 import { TimetablePolicy } from '../src/libs/calendar/domain/timetable-policy.domain.js';
+import { CalendarDateCommand } from '../src/libs/calendar/infrastructure/command/calendar-date.command.js';
 import { CalendarModel } from '../src/libs/calendar/infrastructure/models/calendar.model.js';
 import { SpecialTimetableQuery } from '../src/libs/calendar/infrastructure/queries/special-timetable.query.js';
 import { CalendarRepository } from '../src/libs/calendar/infrastructure/repositories/calendar.repository.js';
+import { CalendarDatesV3Service } from '../src/libs/calendar/usecase/calendar-dates.v3.service.js';
 import { SpecialTimetableV3Service } from '../src/libs/calendar/usecase/special-timetable.v3.service.js';
 import { TimetableCommitEffects } from '../src/libs/calendar/usecase/timetable-commit-effects.js';
 import { TimetableOperationsV3Service } from '../src/libs/calendar/usecase/timetable-operations.v3.service.js';
@@ -120,6 +122,30 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 new OperationCommand(),
             );
 
+            const datesService = new CalendarDatesV3Service(
+                {
+                    transaction: async (cb: (m: typeof manager) => unknown) =>
+                        cb(manager),
+                } as unknown as DataSource,
+                repository,
+                loader,
+                tripCommand,
+                new CalendarDateCommand(),
+                new TimetableCommitEffects(
+                    {
+                        invalidate: async ({ tags }: { tags: string[] }) => {
+                            invalidated.push(tags);
+                        },
+                    } as never,
+                    { invalidate: async () => undefined } as never,
+                    {
+                        send: async () => {
+                            signals += 1;
+                        },
+                    } as never,
+                ),
+            );
+
             const holidayRows: { id: string }[] = await queryRunner.query(
                 `SELECT c.id FROM calendars c
                  WHERE c.calendar_name = '土休日ダイヤ' AND c.end_date IS NULL
@@ -208,9 +234,11 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
 
             // 運転日を 1 日外す
             const removed = '2027-03-27';
-            const updated = await service.update(created.id, {
-                operatingDates: ['2027-03-20', '2027-03-21'],
-            });
+            await datesService.replaceDates(created.id, [
+                { date: '2027-03-20' },
+                { date: '2027-03-21' },
+            ]);
+            const updated = await service.findOneById(created.id);
             expect(updated.operatingDates).toEqual([
                 '2027-03-20',
                 '2027-03-21',

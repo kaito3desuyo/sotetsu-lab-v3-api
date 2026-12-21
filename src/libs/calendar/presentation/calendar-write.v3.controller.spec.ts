@@ -299,8 +299,20 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         );
         const ng = await request(app.getHttpServer())
             .patch(`/${ID}`)
-            .send({ operatingDates: ['bad'] });
+            .send({ operationMode: 'x' });
         expect(ng.status).toBe(status);
+    });
+
+    it('PATCH は operatingDates を受けない（古い client が送っても落とし、運転日は変えない）', async () => {
+        service.update.mockClear();
+        const res = await request(app.getHttpServer())
+            .patch(`/${ID}`)
+            .send({ calendarName: '改名', operatingDates: ['2027-03-20'] });
+        expect(res.status).toBe(200);
+        expect(service.update).toHaveBeenCalledTimes(1);
+        const dto = service.update.mock.calls[0][1];
+        expect(dto).toEqual({ calendarName: '改名' });
+        expect(dto).not.toHaveProperty('operatingDates');
     });
 
     it('DELETE は 204', async () => {
