@@ -95,12 +95,7 @@ export class SpecialTimetableV3Service {
             const snapshot = await this.snapshotLoader.load(
                 manager,
                 [...current.props.parentIds, ...(dto.parentCalendarIds ?? [])],
-                {
-                    dates: [
-                        ...current.props.operatingDates,
-                        ...(dto.operatingDates ?? []),
-                    ],
-                },
+                { dates: current.props.operatingDates },
             );
             const result = TimetablePolicy.updateSpecial(snapshot, id, dto);
             await this.#persist(manager, result);

@@ -371,7 +371,7 @@ describe('TimetablePolicy.updateSpecial', () => {
         );
         const cw = CancellableCalendar.createFor(weekday, [sp]);
         const ch = CancellableCalendar.createFor(holiday, [sp]);
-        const changes = TimetablePolicy.updateSpecial(
+        const changes = TimetablePolicy.replaceDates(
             snap({
                 regulars: [weekday, holiday],
                 specials: [sp],
@@ -381,8 +381,7 @@ describe('TimetablePolicy.updateSpecial', () => {
                     ['B', cw.id.value],
                 ]),
             }),
-            sp.id.value,
-            { operatingDates: ['2027-03-22'] },
+            { calendarId: sp.id.value, dates: ['2027-03-22'] },
         );
         expect(changes.saved).toEqual(expect.arrayContaining([sp, cw, ch]));
         expect(ch.props.rows.some((r) => r.date === '2027-03-21')).toBe(false);
@@ -414,7 +413,7 @@ describe('TimetablePolicy.updateSpecial', () => {
 
     it('列車が残る親を外すと、先に置き換える列車から外すよう伝えて拒む', () => {
         const { weekday, holiday } = setup();
-        const sp = makeSpecial([weekday, holiday], ['2027-03-22']);
+        const sp = makeSpecial([weekday, holiday], ['2027-03-21']);
         const cw = CancellableCalendar.createFor(weekday, [sp]);
         const run = () =>
             TimetablePolicy.updateSpecial(
@@ -425,7 +424,7 @@ describe('TimetablePolicy.updateSpecial', () => {
                     tripCalendarIds: new Map([['A', cw.id.value]]),
                 }),
                 sp.id.value,
-                { parentCalendarIds: [holiday.id.value], operatingDates: [] },
+                { parentCalendarIds: [holiday.id.value] },
             );
         expect(run).toThrow(UseCaseError);
         expect(run).toThrow('先に置き換える列車から外してください');
@@ -435,10 +434,9 @@ describe('TimetablePolicy.updateSpecial', () => {
         const { weekday } = setup();
         const sp = makeSpecial([weekday], ['2027-03-22']);
         expect(() =>
-            TimetablePolicy.updateSpecial(
+            TimetablePolicy.replaceDates(
                 snap({ regulars: [weekday], specials: [sp] }),
-                sp.id.value,
-                { operatingDates: ['2027-03-20'] },
+                { calendarId: sp.id.value, dates: ['2027-03-20'] },
             ),
         ).toThrow('どの親の定期も有効でない日');
     });
@@ -721,7 +719,7 @@ describe('TimetablePolicy 運用の足す・消す・写す', () => {
         ).toHaveLength(1);
     });
 
-    it('update: 運転日を替えて、逆の扱いの臨時と番号が重なる日になるなら拒む', () => {
+    it('replaceDates: 運転日を替えて、逆の扱いの臨時と番号が重なる日になるなら拒む', () => {
         const a = withOps('append', ['2027-03-22']);
         const rep = makeSpecial([a.weekday], ['2027-03-23'], 'replace', '置換');
         const snapshot = s(
@@ -731,8 +729,9 @@ describe('TimetablePolicy 運用の足す・消す・写す', () => {
             [rep],
         );
         expect(() =>
-            TimetablePolicy.updateSpecial(snapshot, a.sp.id.value, {
-                operatingDates: ['2027-03-23'],
+            TimetablePolicy.replaceDates(snapshot, {
+                calendarId: a.sp.id.value,
+                dates: ['2027-03-23'],
             }),
         ).toThrow('追加と置き換えの臨時で運用番号が重なって');
     });

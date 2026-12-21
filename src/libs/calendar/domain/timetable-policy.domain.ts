@@ -78,7 +78,6 @@ export interface SpecialPatch {
     calendarName?: string;
     parentCalendarIds?: string[];
     operationMode?: OperationMode;
-    operatingDates?: string[];
 }
 
 interface TripAssign {
@@ -705,15 +704,10 @@ export class TimetablePolicy {
         special.update({
             calendarName: patch.calendarName,
             operationMode: patch.operationMode,
-            operatingDates: patch.operatingDates,
             parents: patch.parentCalendarIds?.map((pid) =>
                 findRegular(snapshot, pid),
             ),
         });
-        // 運転日を替えたら、新しい日に有効な逆の扱いの臨時と運用番号が重ならないかを見る
-        if (patch.operatingDates !== undefined) {
-            assertNoCrossModeClash(snapshot, special, ownNumbers);
-        }
         return finalize(work, { targetSpecialId: id });
     }
 
