@@ -47,3 +47,7 @@ ADR-0028 は、日付と運用をまとめて消す口に、body 付きの `DELE
 ## 出すときの注意
 
 - 本番に出したあと、`PUT /v3/calendars/:id/dates` を 1 回呼び、CloudFront と Lambda を通って届くことを確かめる。
+
+## 追記（2026-12-21）
+
+client v2.42.0 が `operatingDates` を送らなくなったので、臨時ダイヤの `PATCH /v3/calendars/:id` は `operatingDates` を受けない。運転日を変える口は `PUT /v3/calendars/:id/dates` だけにした。古い client が送っても、ValidationPipe の whitelist が body から落とすので、運転日は変わらない。作成（`POST`）の `operatingDates` は変えていない。
