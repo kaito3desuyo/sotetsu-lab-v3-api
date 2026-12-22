@@ -19,6 +19,7 @@ import { SocketSignal } from '../src/core/modules/socket-signal/socket-signal.js
 import { TripBlockCommand } from '../src/libs/trip-block/infrastructure/commands/trip-block.command.js';
 import { TripBlockModel } from '../src/libs/trip-block/infrastructure/models/trip-block.model.js';
 import { TripBlockQuery } from '../src/libs/trip-block/infrastructure/queries/trip-block.query.js';
+import { TripSummaryQuery } from '../src/libs/trip-block/infrastructure/queries/trip-summary.query.js';
 import { TripBlockV3Service } from '../src/libs/trip-block/usecase/trip-block.v3.service.js';
 import { OperationModel } from '../src/libs/operation/infrastructure/models/operation.model.js';
 import { OperationQuery } from '../src/libs/operation/infrastructure/queries/operation.query.js';
@@ -113,6 +114,7 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
                 passThroughCache,
                 calendarQuery,
                 unused<OperationQuery>(),
+                unused<TripSummaryQuery>(),
             );
 
             // 定期 R と、R の列車が 2 本以上ある block を引く
