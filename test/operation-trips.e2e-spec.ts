@@ -166,10 +166,12 @@ describe('臨時ダイヤの日の運用の列車 (e2e・手元の DB)', () => {
             const regular = await one<{ id: string } | undefined>(`
                 SELECT c.id FROM calendars c
                 WHERE (SELECT count(*) FROM trips t WHERE t.calendar_id = c.id) >= 5
+                  AND NOT EXISTS (SELECT 1 FROM calendar_parents p WHERE p.calendar_id = c.id)
+                  AND NOT EXISTS (SELECT 1 FROM calendar_special_settings s WHERE s.calendar_id = c.id)
                 LIMIT 1`);
             if (!regular)
                 throw new Error(
-                    '手元の DB に列車を 5 本以上持つカレンダーが無い',
+                    '手元の DB に列車を 5 本以上持つ定期のカレンダーが無い',
                 );
             const clone = async (name: string) =>
                 (
@@ -255,7 +257,7 @@ describe('臨時ダイヤの日の運用の列車 (e2e・手元の DB)', () => {
             const expectedSpecial = [tS, tC1].sort();
             const expectedRegularPlain = [tR, tC1, tC2].sort();
 
-            // scope あり: R の運用は R・S・C2、S の運用は S だけ
+            // scope あり: R の運用は R・S・C2、S の運用は S・C1（T だけ外れる）
             const many = await query.findManyWithTrips({
                 calendarIds: [regular.id, specialId],
                 scope,

@@ -42,11 +42,47 @@ describe('resolveSpecialDay', () => {
         expect(() =>
             resolveSpecialDay(source('append', ['P', 'Q']), 'S'),
         ).toThrow(UseCaseError);
+        expect(() =>
+            resolveSpecialDay(source('append', ['P', 'Q']), 'S'),
+        ).toThrow(
+            '親を 1 つに決められません。親のダイヤを calendarId に指定してください',
+        );
+    });
+
+    it('運用なし・親が 0 件・calendarId が S なら 422（親が 1 つでないとき）', () => {
+        expect(() => resolveSpecialDay(source('none', []), 'S')).toThrow(
+            '親を 1 つに決められません。親のダイヤを calendarId に指定してください',
+        );
+    });
+
+    it('422 の context に calendarId と specialCalendarId を持つ', () => {
+        const caught = (fn: () => unknown): UseCaseError => {
+            try {
+                fn();
+            } catch (e) {
+                return e as UseCaseError;
+            }
+            throw new Error('投げられなかった');
+        };
+        const expected = { calendarId: 'X', specialCalendarId: 'S' };
+        expect(
+            caught(() => resolveSpecialDay(source('append', ['P']), 'X'))
+                .context,
+        ).toEqual(expected);
+        expect(
+            caught(() =>
+                resolveSpecialDay(
+                    source(null, ['P'], { kind: 'regular' }),
+                    'X',
+                ),
+            ).context,
+        ).toEqual(expected);
     });
 
     it('追加・親 P・calendarId が S なら [P, S]', () => {
         expect(
-            resolveSpecialDay(source('append', ['P']), 'S').operationCalendarIds,
+            resolveSpecialDay(source('append', ['P']), 'S')
+                .operationCalendarIds,
         ).toEqual(['P', 'S']);
     });
 
@@ -58,10 +94,12 @@ describe('resolveSpecialDay', () => {
 
     it('置き換え・親 P・calendarId が P でも S でも [S]', () => {
         expect(
-            resolveSpecialDay(source('replace', ['P']), 'P').operationCalendarIds,
+            resolveSpecialDay(source('replace', ['P']), 'P')
+                .operationCalendarIds,
         ).toEqual(['S']);
         expect(
-            resolveSpecialDay(source('replace', ['P']), 'S').operationCalendarIds,
+            resolveSpecialDay(source('replace', ['P']), 'S')
+                .operationCalendarIds,
         ).toEqual(['S']);
     });
 

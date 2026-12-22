@@ -4,7 +4,7 @@ import type { CalendarQuery } from '../infrastructure/queries/calendar.query.js'
 import { SpecialDayReader } from './special-day.reader.js';
 
 describe('SpecialDayReader', () => {
-    function build(source: SpecialDaySource | null) {
+    function build(source: SpecialDaySource) {
         const findOneSpecialDaySource = vi.fn().mockResolvedValue(source);
         const reader = new SpecialDayReader({
             findOneSpecialDaySource,
@@ -20,14 +20,22 @@ describe('SpecialDayReader', () => {
         cancelledCalendarIds: ['c1'],
     };
 
-    it('カレンダーが無ければ UseCaseError', async () => {
-        const { reader } = build(null);
+    it('カレンダーが無ければ（kind が regular で返る）UseCaseError', async () => {
+        const { reader } = build({
+            id: 'S',
+            kind: 'regular',
+            parentCalendarIds: [],
+            operationMode: null,
+            cancelledCalendarIds: [],
+        });
         await expect(reader.load('S')).rejects.toThrow(UseCaseError);
     });
 
-    it('臨時でなければ UseCaseError', async () => {
+    it('臨時でなければ UseCaseError で、context に specialCalendarId を持つ', async () => {
         const { reader } = build({ ...base, kind: 'regular' });
-        await expect(reader.load('S')).rejects.toThrow(UseCaseError);
+        await expect(reader.load('S')).rejects.toMatchObject({
+            context: { specialCalendarId: 'S' },
+        });
     });
 
     it('臨時なら材料をそのまま返す', async () => {

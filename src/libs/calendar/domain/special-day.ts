@@ -21,22 +21,26 @@ export type SpecialDay = {
     tripScope: SpecialDayTripScope;
 };
 
-function assertSpecial(source: SpecialDaySource): void {
+function assertSpecial(
+    source: SpecialDaySource,
+    context: Record<string, unknown> = {},
+): void {
     if (source.kind !== 'special') {
-        throw new UseCaseError('臨時ダイヤが見つかりません');
+        throw new UseCaseError('臨時ダイヤが見つかりません', context);
     }
 }
 
 /**
  * 臨時ダイヤ S の日の運用のダイヤと、列車を外す範囲を決める。
  * 置き換えは S だけ。追加は親と S、運用なしは親だけ。
- * 追加・運用なしで calendarId が S のときは、親が 1 つならその親を使う。
+ * 追加・運用なしで calendarId が S のときは、親が 1 つならその親を使う（0 件や 2 つ以上なら 422）。
  */
 export function resolveSpecialDay(
     source: SpecialDaySource,
     calendarId: string,
 ): SpecialDay {
-    assertSpecial(source);
+    const context = { calendarId, specialCalendarId: source.id };
+    assertSpecial(source, context);
 
     const tripScope: SpecialDayTripScope = {
         specialCalendarId: source.id,
@@ -45,7 +49,7 @@ export function resolveSpecialDay(
     const isSpecial = calendarId === source.id;
     const isParent = source.parentCalendarIds.includes(calendarId);
     if (!isSpecial && !isParent) {
-        throw new UseCaseError('ダイヤが臨時ダイヤの親ではありません');
+        throw new UseCaseError('ダイヤが臨時ダイヤの親ではありません', context);
     }
 
     if (source.operationMode === 'replace') {
@@ -56,7 +60,7 @@ export function resolveSpecialDay(
     if (isSpecial) {
         if (source.parentCalendarIds.length !== 1) {
             throw new UseCaseError(
-                '親が 2 つ以上ある臨時ダイヤは、親のダイヤを calendarId に指定してください',
+                '親を 1 つに決められません。親のダイヤを calendarId に指定してください',
             );
         }
         parentId = source.parentCalendarIds[0];

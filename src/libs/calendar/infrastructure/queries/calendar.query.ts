@@ -82,21 +82,12 @@ export class CalendarQuery {
 
     /**
      * 臨時ダイヤ S の種類・親・運用の持ち方・S が運休させる運休日つきのダイヤを 1 回で読む。
-     * カレンダーが無ければ null。臨時でなくても返す
+     * 臨時でなくても返す。カレンダーが無ければ、設定も親も無いので kind は regular になる
      */
     async findOneSpecialDaySource(params: {
         id: string;
-    }): Promise<SpecialDaySource | null> {
+    }): Promise<SpecialDaySource> {
         const { id } = params;
-
-        const calendar = await this.calendarRepository
-            .createQueryBuilder('calendar')
-            .select('calendar.id')
-            .where('calendar.id = :id', { id })
-            .getOne();
-        if (!calendar) {
-            return null;
-        }
 
         const [parents, setting, cancellations] = await Promise.all([
             this.calendarParentRepository

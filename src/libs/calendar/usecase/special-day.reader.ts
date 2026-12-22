@@ -8,14 +8,14 @@ import { CalendarQuery } from '../infrastructure/queries/calendar.query.js';
 export class SpecialDayReader {
     constructor(private readonly calendarQuery: CalendarQuery) {}
 
-    /** S が無い、または臨時でなければ UseCaseError */
+    /** S が無い、または臨時でなければ UseCaseError（無ければ kind が regular で返る） */
     async load(specialId: string): Promise<SpecialDaySource> {
         const source = await this.calendarQuery.findOneSpecialDaySource({
             id: specialId,
         });
-        if (!source || source.kind !== 'special') {
+        if (source.kind !== 'special') {
             throw new UseCaseError('臨時ダイヤが見つかりません', {
-                calendarId: specialId,
+                specialCalendarId: specialId,
             });
         }
         return source;

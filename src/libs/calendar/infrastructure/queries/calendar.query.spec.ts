@@ -423,13 +423,12 @@ describe('CalendarQuery - findOneSpecialDaySource', () => {
     }
 
     function build(params: {
-        calendar: unknown;
         parents: unknown[];
         setting: unknown;
         cancellations: unknown[];
     }) {
         return new CalendarQuery(
-            repo('getOne', params.calendar) as never,
+            {} as never,
             {} as never,
             repo('getMany', params.parents) as never,
             repo('getOne', params.setting) as never,
@@ -439,7 +438,6 @@ describe('CalendarQuery - findOneSpecialDaySource', () => {
 
     it('親・設定・運休させる元を読み、昇順で返す', async () => {
         const query = build({
-            calendar: { id: 'S' },
             parents: [{ parentCalendarId: 'p2' }, { parentCalendarId: 'p1' }],
             setting: { calendarId: 'S', operationMode: 'append' },
             cancellations: [
@@ -457,20 +455,24 @@ describe('CalendarQuery - findOneSpecialDaySource', () => {
         });
     });
 
-    it('カレンダーが無ければ null', async () => {
+    it('カレンダーが無ければ（設定も親も無いので）regular で返す', async () => {
         const query = build({
-            calendar: null,
             parents: [],
             setting: null,
             cancellations: [],
         });
 
-        expect(await query.findOneSpecialDaySource({ id: 'S' })).toBeNull();
+        expect(await query.findOneSpecialDaySource({ id: 'S' })).toEqual({
+            id: 'S',
+            kind: 'regular',
+            parentCalendarIds: [],
+            operationMode: null,
+            cancelledCalendarIds: [],
+        });
     });
 
     it('臨時でなくても返す（設定が無く親があれば cancellable）', async () => {
         const query = build({
-            calendar: { id: 'C' },
             parents: [{ parentCalendarId: 'p1' }],
             setting: null,
             cancellations: [],

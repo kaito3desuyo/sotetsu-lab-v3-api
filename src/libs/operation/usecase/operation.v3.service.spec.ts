@@ -915,7 +915,9 @@ describe('OperationV3Service - asSpecial（臨時ダイヤの日の運用）', (
                     operationId: 'op1',
                     asSpecial: 'S',
                 }),
-            ).rejects.toThrow(UseCaseError);
+            ).rejects.toMatchObject({
+                context: { operationId: 'op1', specialCalendarId: 'S' },
+            });
             expect(mockOperationQuery.findOneWithTrips).not.toHaveBeenCalled();
         });
 

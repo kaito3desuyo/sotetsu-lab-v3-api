@@ -236,7 +236,7 @@ export class OperationV3Service {
             ) {
                 throw new UseCaseError(
                     '運用が臨時ダイヤの日の運用ではありません',
-                    { operationId, calendarId: asSpecial },
+                    { operationId, specialCalendarId: asSpecial },
                 );
             }
             queryParams = {
