@@ -27,8 +27,8 @@
     - S が見つからないか臨時でなければ 422（「臨時ダイヤが見つかりません」）。
     - `calendarId` が S でも S の親でもなければ 422（「ダイヤが臨時ダイヤの親ではありません」）。
     - 置き換えの臨時は親が 1 つで、運用は S のものだけ。`calendarId` に親を渡しても S を渡しても、S の運用を返す。
-    - 追加と運用なしで `calendarId` が S のときは、親が 1 つならその親を使う。2 つ以上なら 422（「親が 2 つ以上ある臨時ダイヤは、親のダイヤを calendarId に指定してください」）。
-3. **返す運用は、S の運用の持ち方（`operationMode`）で決める。** 追加は親の運用と S 自身の運用、置き換えは S 自身の運用だけ、運用なしは親の運用。運用のダイヤの組は、S と親から決める I/O の無い関数（`specialDayOperationCalendarIds`・calendar/domain）で出す。ADR-0026 の `resolveDailyOperationCalendarIds` は運用なしの臨時を入れないので使わない。
+    - 追加と運用なしで `calendarId` が S のときは、親が 1 つならその親を使う。0 件や 2 つ以上なら 422（「親を 1 つに決められません。親のダイヤを calendarId に指定してください」）。
+3. **返す運用は、S の運用の持ち方（`operationMode`）で決める。** 追加は親の運用と S 自身の運用、置き換えは S 自身の運用だけ、運用なしは親の運用。運用のダイヤの組は、S と親から決める I/O の無い関数（calendar/domain）で出す。`calendarId` を受ける口は `resolveSpecialDay` で親を決め、`calendarId` の無い `/:id/trips` だけが、親を決めない `specialDayOperationCalendarIds` を使う。ADR-0026 の `resolveDailyOperationCalendarIds` は運用なしの臨時を入れないので使わない。
 4. **列車を外す規則は 2 つの条件にまとめ、運用表・行路図・前後の運用で同じものを使う。**
     - 列車のダイヤが臨時で、運用のダイヤとも S とも違えば外す。S の列車は親の運用でも残る。
     - 運用のダイヤが S でなく、列車のダイヤが S が運休させる運休日つきのダイヤ（`calendar_cancellation_sources.special_calendar_id = S` の `cancellable_calendar_id`）なら外す。
