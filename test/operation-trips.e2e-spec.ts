@@ -232,6 +232,7 @@ describe('臨時ダイヤの日の運用の列車 (e2e・手元の DB)', () => {
             for (const t of [tR, tS, tT, tC1, tC2]) await link(t, regularOp);
             await link(tS, specialOp);
             await link(tT, specialOp);
+            await link(tC1, specialOp);
 
             const query = new OperationQuery(
                 queryRunner.manager.getRepository(OperationModel),
@@ -250,7 +251,8 @@ describe('臨時ダイヤの日の運用の列車 (e2e・手元の DB)', () => {
             const ids = (rows: { tripId?: string; trip?: { id: string } }[]) =>
                 rows.map((r) => r.tripId ?? r.trip!.id).sort();
             const expectedRegularScoped = [tR, tS, tC2].sort();
-            const expectedSpecial = [tS];
+            // 運休させた C1 の列車も、S 自身の運用からは外れない
+            const expectedSpecial = [tS, tC1].sort();
             const expectedRegularPlain = [tR, tC1, tC2].sort();
 
             // scope あり: R の運用は R・S・C2、S の運用は S だけ
@@ -336,6 +338,11 @@ describe('臨時ダイヤの日の運用の列車 (e2e・手元の DB)', () => {
                 selection,
             );
             expect(ids(plainSel!.trips as never)).toEqual(expectedRegularPlain);
+            // scope なしの S の運用: 運休日つきは臨時でないので残り、別の臨時 T だけ外れる
+            const plainS = await query.findOneWithTrips({
+                operationId: specialOp,
+            });
+            expect(ids(plainS!.trips as never)).toEqual([tS, tC1].sort());
         } finally {
             await queryRunner.rollbackTransaction();
             await queryRunner.release();

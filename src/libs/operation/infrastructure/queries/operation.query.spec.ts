@@ -416,6 +416,16 @@ describe('OperationQuery - findManyWithTripsWithSelection', () => {
         ]);
     });
 
+    it('calendarIds が空なら問い合わせず空を返す', async () => {
+        const result = await query.findManyWithTripsWithSelection(
+            { calendarIds: [] },
+            select({ include: 'trips' }),
+        );
+
+        expect(result).toEqual([]);
+        expect(qb.getMany).not.toHaveBeenCalled();
+    });
+
     it('時刻を返さなくても、区間は今と同じ出発 → 到着の時刻順', async () => {
         await query.findManyWithTripsWithSelection(
             { calendarIds: ['c1'] },
