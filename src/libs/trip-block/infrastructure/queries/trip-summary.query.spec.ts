@@ -92,6 +92,28 @@ describe('TripSummaryQuery', () => {
         expect(result[0].tripId).toBe('t1');
     });
 
+    it('並べ替えのキーは DTO と同じ規則（出発時刻があれば出発の日数・時刻、無ければ到着）', async () => {
+        await query.findManyByCalendarIds({
+            calendarIds: ['c1'],
+            tripDirection: 1,
+        });
+
+        const exprOf = (alias: string): string => {
+            const call = qb.addSelect.mock.calls.find((c) => c[1] === alias);
+            return call?.[0] as string;
+        };
+        const days = exprOf('firstDays');
+        const time = exprOf('firstTime');
+        expect(days).not.toContain('COALESCE');
+        expect(time).not.toContain('COALESCE');
+        expect(days).toMatch(
+            /^CASE WHEN \(SELECT tm\.departure_time .* IS NOT NULL THEN \(SELECT tm\.departure_days .* ELSE \(SELECT tm\.arrival_days .* END$/,
+        );
+        expect(time).toMatch(
+            /^CASE WHEN \(SELECT tm\.departure_time .* IS NOT NULL THEN \(SELECT tm\.departure_time .* ELSE \(SELECT tm\.arrival_time .* END$/,
+        );
+    });
+
     it('findManyByTripBlockId: trip_block_id だけで絞る', async () => {
         await query.findManyByTripBlockId('b1');
 

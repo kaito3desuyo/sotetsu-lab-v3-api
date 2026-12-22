@@ -144,13 +144,13 @@ export class TripSummaryQuery {
                     timeSubQuery('departure_time', 'last'),
                     'lastDepartureTime',
                 )
-                // 並べ替え用。始発は出発（無ければ到着）の日数と時刻
+                // 並べ替え用。DTO と同じ規則: 出発時刻があれば出発の組、無ければ到着の組
                 .addSelect(
-                    `COALESCE(${timeSubQuery('departure_days', 'first')}, ${timeSubQuery('arrival_days', 'first')})`,
+                    `CASE WHEN ${timeSubQuery('departure_time', 'first')} IS NOT NULL THEN ${timeSubQuery('departure_days', 'first')} ELSE ${timeSubQuery('arrival_days', 'first')} END`,
                     'firstDays',
                 )
                 .addSelect(
-                    `COALESCE(${timeSubQuery('departure_time', 'first')}, ${timeSubQuery('arrival_time', 'first')})`,
+                    `CASE WHEN ${timeSubQuery('departure_time', 'first')} IS NOT NULL THEN ${timeSubQuery('departure_time', 'first')} ELSE ${timeSubQuery('arrival_time', 'first')} END`,
                     'firstTime',
                 )
                 .addSelect(
