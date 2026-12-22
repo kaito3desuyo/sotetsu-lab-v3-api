@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import dayjs from 'dayjs';
 import omit from 'just-omit';
 import { FindManyOptions, Repository, SelectQueryBuilder } from 'typeorm';
+import type { SpecialDayTripScope } from '../../../calendar/domain/special-day.js';
 import { CalendarSpecialSettingModel } from '../../../calendar/infrastructure/models/calendar-special-setting.model.js';
 import { TripModel } from '../../../trip/infrastructure/models/trip.model.js';
 import type { Selection } from '../../../../core/utils/selection/parse-selection.js';
@@ -226,8 +227,11 @@ export class OperationQuery {
      * 運用のダイヤそのものの列車、運休日つき（臨時でない）ダイヤの列車、calendar_id が null の列車は残す。
      * 列車が全部外れた運用も返すため、WHERE でなく結合の ON に入れる。
      */
-    #notOtherSpecialTrip(qb: SelectQueryBuilder<OperationModel>): string {
-        const sub = qb
+    #notOtherSpecialTrip(
+        qb: SelectQueryBuilder<OperationModel>,
+        scope?: SpecialDayTripScope,
+    ): string {
+        const otherSub = qb
             .subQuery()
             .select('1')
             .from(TripModel, 'otherTrip')
@@ -237,15 +241,39 @@ export class OperationQuery {
                 'otherSetting.calendarId = otherTrip.calendarId',
             )
             .where('otherTrip.id = tripOperationLists.tripId')
-            .andWhere('otherTrip.calendarId <> operation.calendarId')
-            .getQuery();
-        return `NOT EXISTS ${sub}`;
+            .andWhere('otherTrip.calendarId <> operation.calendarId');
+        if (!scope) {
+            return `NOT EXISTS ${otherSub.getQuery()}`;
+        }
+
+        // 臨時ダイヤ S の日。S の列車は親の運用にも残し、S が運休させる運休日つきの列車は S 以外の運用から外す
+        otherSub.andWhere('otherTrip.calendarId <> :specialDaySpecialId');
+        qb.setParameter('specialDaySpecialId', scope.specialCalendarId);
+        let condition = `NOT EXISTS ${otherSub.getQuery()}`;
+        if (scope.cancelledCalendarIds.length > 0) {
+            const cancelledSub = qb
+                .subQuery()
+                .select('1')
+                .from(TripModel, 'cancelledTrip')
+                .where('cancelledTrip.id = tripOperationLists.tripId')
+                .andWhere(
+                    'cancelledTrip.calendarId IN (:...specialDayCancelledIds)',
+                )
+                .getQuery();
+            qb.setParameter(
+                'specialDayCancelledIds',
+                scope.cancelledCalendarIds,
+            );
+            condition += ` AND NOT (operation.calendarId <> :specialDaySpecialId AND EXISTS ${cancelledSub})`;
+        }
+        return condition;
     }
 
     async findOneWithTrips(params: {
         operationId: string;
+        scope?: SpecialDayTripScope;
     }): Promise<OperationWithTripsDto | null> {
-        const { operationId } = params;
+        const { operationId, scope } = params;
 
         const qb = this.operationRepository.createQueryBuilder('operation');
         const model = await qb
@@ -254,7 +282,7 @@ export class OperationQuery {
             .leftJoinAndSelect(
                 'operation.tripOperationLists',
                 'tripOperationLists',
-                this.#notOtherSpecialTrip(qb),
+                this.#notOtherSpecialTrip(qb, scope),
             )
             .leftJoinAndSelect('tripOperationLists.trip', 'trip')
             .leftJoinAndSelect('trip.tripClass', 'tripClass')
@@ -285,9 +313,11 @@ export class OperationQuery {
      * 列車の並びは findOneWithTrips と同じ（出発 → 到着の時刻順）。
      */
     async findManyWithTrips(params: {
-        calendarId: string;
+        calendarIds: string[];
+        scope?: SpecialDayTripScope;
     }): Promise<OperationWithTripsDto[]> {
-        const { calendarId } = params;
+        const { calendarIds, scope } = params;
+        if (calendarIds.length === 0) return [];
 
         const qb = this.operationRepository.createQueryBuilder('operation');
         const models = await qb
@@ -296,13 +326,15 @@ export class OperationQuery {
             .leftJoinAndSelect(
                 'operation.tripOperationLists',
                 'tripOperationLists',
-                this.#notOtherSpecialTrip(qb),
+                this.#notOtherSpecialTrip(qb, scope),
             )
             .leftJoinAndSelect('tripOperationLists.trip', 'trip')
             .leftJoinAndSelect('trip.tripClass', 'tripClass')
             .leftJoinAndSelect('tripOperationLists.startTime', 'startTime')
             .leftJoinAndSelect('tripOperationLists.endTime', 'endTime')
-            .where('operation.calendar_id = :calendarId', { calendarId })
+            .where('operation.calendar_id IN (:...calendarIds)', {
+                calendarIds,
+            })
             .orderBy('startTime.departureDays', 'ASC', 'NULLS LAST')
             .addOrderBy('startTime.departureTime', 'ASC', 'NULLS LAST')
             .addOrderBy('endTime.arrivalDays', 'ASC', 'NULLS LAST')
@@ -326,7 +358,10 @@ export class OperationQuery {
      * `findManyWithTrips`・`findOneWithTrips` と同じ形で、`include`・`fields` で選んだ関連・列だけを返す
      * 問い合わせを組み立てる（docs/adr/0010-v3-include-and-fields.md）。区間の並びは返す列に関わらず時刻順のまま。
      */
-    #withTripsSelectionQuery(selection: Selection) {
+    #withTripsSelectionQuery(
+        selection: Selection,
+        scope?: SpecialDayTripScope,
+    ) {
         const tree = OPERATION_WITH_TRIPS_SELECTION_TREE;
         const { operation, trips } = tree.relations;
 
@@ -347,7 +382,7 @@ export class OperationQuery {
             qb.leftJoin(
                 'operation.tripOperationLists',
                 'tripOperationLists',
-                this.#notOtherSpecialTrip(qb),
+                this.#notOtherSpecialTrip(qb, scope),
             )
                 .addSelect(
                     selectColumns('tripOperationLists', trips, selection),
@@ -402,13 +437,16 @@ export class OperationQuery {
      * （docs/adr/0010-v3-include-and-fields.md）。区間の並びは返す列に関わらず時刻順のまま。
      */
     async findManyWithTripsWithSelection(
-        params: { calendarId: string },
+        params: { calendarIds: string[]; scope?: SpecialDayTripScope },
         selection: Selection,
     ): Promise<Record<string, unknown>[]> {
-        const { calendarId } = params;
+        const { calendarIds, scope } = params;
+        if (calendarIds.length === 0) return [];
 
-        const models = await this.#withTripsSelectionQuery(selection)
-            .where('operation.calendar_id = :calendarId', { calendarId })
+        const models = await this.#withTripsSelectionQuery(selection, scope)
+            .where('operation.calendar_id IN (:...calendarIds)', {
+                calendarIds,
+            })
             .getMany();
         return models.map((model) =>
             serializeSelection(
@@ -421,12 +459,12 @@ export class OperationQuery {
 
     /** `findOneWithTrips` の選択の版（`findManyWithTripsWithSelection` と同じ形・並び） */
     async findOneWithTripsWithSelection(
-        params: { operationId: string },
+        params: { operationId: string; scope?: SpecialDayTripScope },
         selection: Selection,
     ): Promise<Record<string, unknown> | null> {
-        const { operationId } = params;
+        const { operationId, scope } = params;
 
-        const model = await this.#withTripsSelectionQuery(selection)
+        const model = await this.#withTripsSelectionQuery(selection, scope)
             .where('operation.id = :operationId', { operationId })
             .getOne();
         if (!model) {

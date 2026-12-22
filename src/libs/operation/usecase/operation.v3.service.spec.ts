@@ -203,7 +203,7 @@ describe('OperationV3Service', () => {
             });
 
             expect(mockOperationQuery.findManyWithTrips).toHaveBeenCalledWith({
-                calendarId: 'cal-2',
+                calendarIds: ['cal-2'],
             });
             expect(result).toBe(expected);
         });
@@ -214,7 +214,7 @@ describe('OperationV3Service', () => {
             await service.findManyWithTrips({ calendarId: 'c1' });
 
             expect(mockOperationQuery.findManyWithTrips).toHaveBeenCalledWith({
-                calendarId: 'c1',
+                calendarIds: ['c1'],
             });
             expect(
                 mockOperationQuery.findManyWithTripsWithSelection,
@@ -235,7 +235,7 @@ describe('OperationV3Service', () => {
             expect(
                 mockOperationQuery.findManyWithTripsWithSelection,
             ).toHaveBeenCalledWith(
-                { calendarId: 'c1' },
+                { calendarIds: ['c1'] },
                 {
                     paths: new Set(['operation', 'trips', 'trips.startTime']),
                     fields: new Map(),

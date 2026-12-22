@@ -397,7 +397,7 @@ describe('OperationQuery - findManyWithTripsWithSelection', () => {
 
     it('運用だけ（空の include）なら区間を結合せず、並べ替えもしない', async () => {
         const result = await query.findManyWithTripsWithSelection(
-            { calendarId: 'c1' },
+            { calendarIds: ['c1'] },
             select({ include: '', fields: { operation: 'operationNumber' } }),
         );
 
@@ -406,8 +406,8 @@ describe('OperationQuery - findManyWithTripsWithSelection', () => {
             'operation.operationNumber',
         ]);
         expect(qb.where).toHaveBeenCalledWith(
-            'operation.calendar_id = :calendarId',
-            { calendarId: 'c1' },
+            'operation.calendar_id IN (:...calendarIds)',
+            { calendarIds: ['c1'] },
         );
         expect(qb.leftJoin).not.toHaveBeenCalled();
         expect(qb.orderBy).not.toHaveBeenCalled();
@@ -418,7 +418,7 @@ describe('OperationQuery - findManyWithTripsWithSelection', () => {
 
     it('時刻を返さなくても、区間は今と同じ出発 → 到着の時刻順', async () => {
         await query.findManyWithTripsWithSelection(
-            { calendarId: 'c1' },
+            { calendarIds: ['c1'] },
             select({ include: 'trips' }),
         );
 
@@ -467,7 +467,7 @@ describe('OperationQuery - findManyWithTripsWithSelection', () => {
 
     it('列車と出発の時刻を挙げれば、指定の列だけで返す', async () => {
         const result = await query.findManyWithTripsWithSelection(
-            { calendarId: 'c1' },
+            { calendarIds: ['c1'] },
             select({
                 include: 'trips.trip,trips.startTime',
                 fields: {
@@ -522,7 +522,7 @@ describe('OperationQuery - findManyWithTripsWithSelection', () => {
 
     it('ダイヤと種別を挙げればそれぞれ結合する', async () => {
         await query.findManyWithTripsWithSelection(
-            { calendarId: 'c1' },
+            { calendarIds: ['c1'] },
             select({ include: 'operation.calendar,trips.trip.tripClass' }),
         );
 
@@ -775,7 +775,7 @@ describe('OperationQuery - 運用の列車一覧からほかの臨時ダイヤ�
     });
 
     it('findManyWithTrips', async () => {
-        await query.findManyWithTrips({ calendarId: 'c1' });
+        await query.findManyWithTrips({ calendarIds: ['c1'] });
         expectOtherSpecialTripsExcluded('leftJoinAndSelect');
     });
 
@@ -789,9 +789,75 @@ describe('OperationQuery - 運用の列車一覧からほかの臨時ダイヤ�
 
     it('findManyWithTripsWithSelection', async () => {
         await query.findManyWithTripsWithSelection(
-            { calendarId: 'c1' },
+            { calendarIds: ['c1'] },
             selection(),
         );
         expectOtherSpecialTripsExcluded('leftJoin');
+    });
+
+    describe('臨時ダイヤの日の scope', () => {
+        beforeEach(() => {
+            qb.setParameter = vi.fn().mockReturnValue(qb);
+            sub.getQuery
+                .mockReturnValueOnce('(OTHER)')
+                .mockReturnValueOnce('(CANCELLED)');
+        });
+
+        it('scope を付けると S 以外の臨時の列車だけを外し、運休日つきの列車も外す', async () => {
+            await query.findManyWithTrips({
+                calendarIds: ['r', 's'],
+                scope: { specialCalendarId: 's', cancelledCalendarIds: ['c1'] },
+            });
+
+            const call = qb.leftJoinAndSelect.mock.calls.find(
+                (c: unknown[]) => c[0] === 'operation.tripOperationLists',
+            );
+            expect(call[2]).toBe(
+                'NOT EXISTS (OTHER) AND NOT (operation.calendarId <> :specialDaySpecialId AND EXISTS (CANCELLED))',
+            );
+            expect(sub.andWhere).toHaveBeenCalledWith(
+                'otherTrip.calendarId <> :specialDaySpecialId',
+            );
+            expect(qb.setParameter).toHaveBeenCalledWith(
+                'specialDaySpecialId',
+                's',
+            );
+            expect(qb.setParameter).toHaveBeenCalledWith(
+                'specialDayCancelledIds',
+                ['c1'],
+            );
+        });
+
+        it('運休させる元が無ければ、運休日つきの条件も IN () も付けない', async () => {
+            await query.findOneWithTrips({
+                operationId: 'op1',
+                scope: { specialCalendarId: 's', cancelledCalendarIds: [] },
+            });
+
+            const call = qb.leftJoinAndSelect.mock.calls.find(
+                (c: unknown[]) => c[0] === 'operation.tripOperationLists',
+            );
+            expect(call[2]).toBe('NOT EXISTS (OTHER)');
+            expect(qb.setParameter).not.toHaveBeenCalledWith(
+                'specialDayCancelledIds',
+                expect.anything(),
+            );
+        });
+
+        it('scope が無ければ specialDay のパラメーターを使わない', async () => {
+            sub.getQuery.mockReset().mockReturnValue('(SUBQUERY)');
+            await query.findManyWithTripsWithSelection(
+                { calendarIds: ['c1'] },
+                selection(),
+            );
+            expect(qb.setParameter).not.toHaveBeenCalled();
+        });
+
+        it('calendarIds が空なら問い合わせず空を返す', async () => {
+            expect(await query.findManyWithTrips({ calendarIds: [] })).toEqual(
+                [],
+            );
+            expect(qb.getMany).not.toHaveBeenCalled();
+        });
     });
 });

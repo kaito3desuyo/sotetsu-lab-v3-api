@@ -177,10 +177,12 @@ export class OperationV3Service {
             OPERATION_WITH_TRIPS_SELECTION_TREE,
         );
         if (!selection) {
-            return this.operationQuery.findManyWithTrips({ calendarId });
+            return this.operationQuery.findManyWithTrips({
+                calendarIds: [calendarId],
+            });
         }
         return this.operationQuery.findManyWithTripsWithSelection(
-            { calendarId },
+            { calendarIds: [calendarId] },
             selection,
         );
     }
