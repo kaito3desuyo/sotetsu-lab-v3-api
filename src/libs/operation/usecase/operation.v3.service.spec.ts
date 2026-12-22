@@ -1,8 +1,11 @@
 import type { MockedFunction } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
+import type { SpecialDaySource } from '../../calendar/domain/special-day.js';
 import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
+import { SpecialDayReader } from '../../calendar/usecase/special-day.reader.js';
 import { ItinerarySegmentReader } from './itinerary-segment.reader.js';
 import { OperationCurrentPositionReader } from './operation-current-position.reader.js';
 import { OperationQuery } from '../infrastructure/queries/operation.query.js';
@@ -23,6 +26,7 @@ const mockOperationQuery = {
     findManyForCurrentPosition: vi.fn() as AnyMock,
     findManyWithTrips: vi.fn() as AnyMock,
     findManyWithTripsWithSelection: vi.fn() as AnyMock,
+    findCalendarIdByOperationIds: vi.fn() as AnyMock,
 };
 
 const mockOperationCurrentPositionReader = {
@@ -36,6 +40,10 @@ const mockItinerarySegmentReader = {
 
 const mockDailyTimetableReader = {
     resolve: vi.fn() as AnyMock,
+};
+
+const mockSpecialDayReader = {
+    load: vi.fn() as AnyMock,
 };
 
 async function buildService(): Promise<OperationV3Service> {
@@ -55,6 +63,7 @@ async function buildService(): Promise<OperationV3Service> {
                 provide: DailyTimetableReader,
                 useValue: mockDailyTimetableReader,
             },
+            { provide: SpecialDayReader, useValue: mockSpecialDayReader },
         ],
     }).compile();
 
@@ -203,7 +212,7 @@ describe('OperationV3Service', () => {
             });
 
             expect(mockOperationQuery.findManyWithTrips).toHaveBeenCalledWith({
-                calendarId: 'cal-2',
+                calendarIds: ['cal-2'],
             });
             expect(result).toBe(expected);
         });
@@ -214,7 +223,7 @@ describe('OperationV3Service', () => {
             await service.findManyWithTrips({ calendarId: 'c1' });
 
             expect(mockOperationQuery.findManyWithTrips).toHaveBeenCalledWith({
-                calendarId: 'c1',
+                calendarIds: ['c1'],
             });
             expect(
                 mockOperationQuery.findManyWithTripsWithSelection,
@@ -235,7 +244,7 @@ describe('OperationV3Service', () => {
             expect(
                 mockOperationQuery.findManyWithTripsWithSelection,
             ).toHaveBeenCalledWith(
-                { calendarId: 'c1' },
+                { calendarIds: ['c1'] },
                 {
                     paths: new Set(['operation', 'trips', 'trips.startTime']),
                     fields: new Map(),
@@ -776,5 +785,238 @@ describe('OperationV3Service - 日付で取る', () => {
         expect(
             mockItinerarySegmentReader.findManyByCalendarIds,
         ).not.toHaveBeenCalled();
+    });
+});
+
+describe('OperationV3Service - asSpecial（臨時ダイヤの日の運用）', () => {
+    let service: OperationV3Service;
+
+    const appendSource: SpecialDaySource = {
+        id: 'S',
+        kind: 'special',
+        parentCalendarIds: ['P'],
+        operationMode: 'append',
+        cancelledCalendarIds: ['C1', 'C2'],
+    };
+    const scope = {
+        specialCalendarId: 'S',
+        cancelledCalendarIds: ['C1', 'C2'],
+    };
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        service = await buildService();
+        mockSpecialDayReader.load.mockResolvedValue(appendSource);
+    });
+
+    it('asSpecial なしなら SpecialDayReader を呼ばず、今と同じ引数で query を呼ぶ', async () => {
+        mockOperationQuery.findManyWithTrips.mockResolvedValue([]);
+        mockOperationQuery.findManyByCalendarId.mockResolvedValue([]);
+        mockOperationQuery.findOneWithTrips.mockResolvedValue(null);
+
+        await service.findManyWithTrips({ calendarId: 'P' });
+        await service.findManyByCalendarId({ calendarId: 'P' });
+        await service.findOneWithTrips({ operationId: 'op1' });
+
+        expect(mockOperationQuery.findManyWithTrips).toHaveBeenCalledWith({
+            calendarIds: ['P'],
+        });
+        expect(mockOperationQuery.findManyByCalendarId).toHaveBeenCalledWith({
+            calendarId: 'P',
+        });
+        expect(mockOperationQuery.findOneWithTrips).toHaveBeenCalledWith({
+            operationId: 'op1',
+        });
+        expect(mockSpecialDayReader.load).not.toHaveBeenCalled();
+    });
+
+    it('findManyWithTrips: 追加の S は親と S の運用を、scope つきで引く', async () => {
+        mockOperationQuery.findManyWithTrips.mockResolvedValue([]);
+
+        await service.findManyWithTrips({ calendarId: 'P', asSpecial: 'S' });
+
+        expect(mockSpecialDayReader.load).toHaveBeenCalledWith('S');
+        expect(mockOperationQuery.findManyWithTrips).toHaveBeenCalledWith({
+            calendarIds: ['P', 'S'],
+            scope,
+        });
+    });
+
+    it('findManyWithTrips: fields 付きなら選択の口に同じ引数を渡す', async () => {
+        mockOperationQuery.findManyWithTripsWithSelection.mockResolvedValue([]);
+
+        await service.findManyWithTrips({
+            calendarId: 'P',
+            asSpecial: 'S',
+            include: 'trips',
+        });
+
+        expect(
+            mockOperationQuery.findManyWithTripsWithSelection,
+        ).toHaveBeenCalledWith(
+            { calendarIds: ['P', 'S'], scope },
+            expect.objectContaining({ paths: new Set(['operation', 'trips']) }),
+        );
+    });
+
+    it('findManyByCalendarId: asSpecial があれば findManyByCalendarIds を使う', async () => {
+        const expected = [{ operationId: 'op-1' }];
+        mockOperationQuery.findManyByCalendarIds.mockResolvedValue(expected);
+
+        const result = await service.findManyByCalendarId({
+            calendarId: 'P',
+            asSpecial: 'S',
+        });
+
+        expect(mockOperationQuery.findManyByCalendarIds).toHaveBeenCalledWith({
+            calendarIds: ['P', 'S'],
+        });
+        expect(mockOperationQuery.findManyByCalendarId).not.toHaveBeenCalled();
+        expect(result).toBe(expected);
+    });
+
+    it('findManyWithTrips: S の親でないダイヤは UseCaseError', async () => {
+        await expect(
+            service.findManyWithTrips({ calendarId: 'X', asSpecial: 'S' }),
+        ).rejects.toThrow(UseCaseError);
+    });
+
+    describe('findOneWithTrips', () => {
+        it('運用のダイヤが S の日の運用に入れば scope つきで引く', async () => {
+            mockOperationQuery.findCalendarIdByOperationIds.mockResolvedValue([
+                { operationId: 'op1', calendarId: 'P', tripCalendarId: null },
+            ]);
+            mockOperationQuery.findOneWithTrips.mockResolvedValue({
+                operation: {},
+                trips: [],
+            });
+
+            await service.findOneWithTrips({
+                operationId: 'op1',
+                asSpecial: 'S',
+            });
+
+            expect(
+                mockOperationQuery.findCalendarIdByOperationIds,
+            ).toHaveBeenCalledWith({ operationIds: ['op1'] });
+            expect(mockOperationQuery.findOneWithTrips).toHaveBeenCalledWith({
+                operationId: 'op1',
+                scope,
+            });
+        });
+
+        it('運用のダイヤが S の日の運用に入らなければ UseCaseError', async () => {
+            mockOperationQuery.findCalendarIdByOperationIds.mockResolvedValue([
+                { operationId: 'op1', calendarId: 'X', tripCalendarId: null },
+            ]);
+
+            await expect(
+                service.findOneWithTrips({
+                    operationId: 'op1',
+                    asSpecial: 'S',
+                }),
+            ).rejects.toMatchObject({
+                context: { operationId: 'op1', specialCalendarId: 'S' },
+            });
+            expect(mockOperationQuery.findOneWithTrips).not.toHaveBeenCalled();
+        });
+
+        it('運用が無ければ null', async () => {
+            mockOperationQuery.findCalendarIdByOperationIds.mockResolvedValue(
+                [],
+            );
+
+            const result = await service.findOneWithTrips({
+                operationId: 'op1',
+                asSpecial: 'S',
+            });
+
+            expect(result).toBeNull();
+            expect(mockOperationQuery.findOneWithTrips).not.toHaveBeenCalled();
+        });
+
+        it('fields 付きなら選択の口に scope を渡す', async () => {
+            mockOperationQuery.findCalendarIdByOperationIds.mockResolvedValue([
+                { operationId: 'op1', calendarId: 'S', tripCalendarId: null },
+            ]);
+            mockOperationQuery.findOneWithTripsWithSelection.mockResolvedValue(
+                null,
+            );
+
+            await service.findOneWithTrips({
+                operationId: 'op1',
+                asSpecial: 'S',
+                include: 'trips',
+            });
+
+            expect(
+                mockOperationQuery.findOneWithTripsWithSelection,
+            ).toHaveBeenCalledWith(
+                { operationId: 'op1', scope },
+                expect.objectContaining({
+                    paths: new Set(['operation', 'trips']),
+                }),
+            );
+        });
+    });
+
+    describe('findManyItineraryLinks', () => {
+        const segment = (
+            id: string,
+            operationNumber: string,
+            tripCalendarId: string | null,
+            tripCalendarSpecial: boolean,
+            next: string | null,
+            start: number,
+        ) => ({
+            id,
+            tripId: `t-${id}`,
+            tripBlockId: `b-${id}`,
+            operationId: `o-${operationNumber}`,
+            operationNumber,
+            startStationId: 'a',
+            endStationId: 'b',
+            startSeconds: start,
+            endSeconds: start + 10,
+            nextTripOperationListId: next,
+            operationCalendarId: 'P',
+            tripCalendarId,
+            tripCalendarSpecial,
+        });
+        const segments = [
+            segment('a', '11', 'P', false, 'b', 0),
+            // 別の臨時ダイヤ T の列車だけを持つ運用
+            segment('b', '12', 'T', true, null, 100),
+        ];
+
+        it('asSpecial があれば、S の日の運用のダイヤの区間を読み、外した列車だけを持つ運用へのつながりは返さない', async () => {
+            mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue(
+                segments,
+            );
+
+            const result = await service.findManyItineraryLinks({
+                calendarId: 'P',
+                asSpecial: 'S',
+            });
+
+            expect(mockSpecialDayReader.load).toHaveBeenCalledWith('S');
+            expect(
+                mockItinerarySegmentReader.findManyByCalendarIds,
+            ).toHaveBeenCalledWith({ calendarIds: ['P', 'S'] });
+            expect(result).toEqual([]);
+        });
+
+        it('asSpecial なしなら今と同じ（外さない）', async () => {
+            mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue(
+                segments,
+            );
+
+            const result = await service.findManyItineraryLinks({
+                calendarId: 'P',
+            });
+
+            expect(mockSpecialDayReader.load).not.toHaveBeenCalled();
+            expect(result).toHaveLength(2);
+        });
     });
 });

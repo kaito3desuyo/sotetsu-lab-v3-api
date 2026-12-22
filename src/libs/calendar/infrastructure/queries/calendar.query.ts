@@ -16,9 +16,11 @@ import {
 } from '../builders/calendar.dto.builder.js';
 import { CalendarDateModel } from '../models/calendar-date.model.js';
 import { CalendarModel } from '../models/calendar.model.js';
+import { CalendarCancellationSourceModel } from '../models/calendar-cancellation-source.model.js';
 import { CalendarParentModel } from '../models/calendar-parent.model.js';
 import { CalendarSpecialSettingModel } from '../models/calendar-special-setting.model.js';
 import { ActiveCalendarDto } from '../../usecase/dtos/active-calendar.dto.js';
+import type { SpecialDaySource } from '../../domain/special-day.js';
 import {
     resolveCalendarKind,
     type CalendarKind,
@@ -39,6 +41,8 @@ export class CalendarQuery {
         private readonly calendarParentRepository: Repository<CalendarParentModel>,
         @InjectRepository(CalendarSpecialSettingModel)
         private readonly calendarSpecialSettingRepository: Repository<CalendarSpecialSettingModel>,
+        @InjectRepository(CalendarCancellationSourceModel)
+        private readonly calendarCancellationSourceRepository: Repository<CalendarCancellationSourceModel>,
     ) {}
 
     async findOneById(params: {
@@ -74,6 +78,51 @@ export class CalendarQuery {
             hasSpecialSetting: setting > 0,
             parentCount,
         });
+    }
+
+    /**
+     * 臨時ダイヤ S の種類・親・運用の持ち方・S が運休させる運休日つきのダイヤを 1 回で読む。
+     * 臨時でなくても返す。カレンダーが無ければ、設定も親も無いので kind は regular になる
+     */
+    async findOneSpecialDaySource(params: {
+        id: string;
+    }): Promise<SpecialDaySource> {
+        const { id } = params;
+
+        const [parents, setting, cancellations] = await Promise.all([
+            this.calendarParentRepository
+                .createQueryBuilder('parent')
+                .select('parent')
+                .where('parent.calendar_id = :id', { id })
+                .orderBy('parent.parent_calendar_id', 'ASC')
+                .getMany(),
+            this.calendarSpecialSettingRepository
+                .createQueryBuilder('setting')
+                .select('setting')
+                .where('setting.calendar_id = :id', { id })
+                .getOne(),
+            this.calendarCancellationSourceRepository
+                .createQueryBuilder('source')
+                .select('source')
+                .where('source.special_calendar_id = :id', { id })
+                .orderBy('source.cancellable_calendar_id', 'ASC')
+                .getMany(),
+        ]);
+
+        return {
+            id,
+            kind: resolveCalendarKind({
+                hasSpecialSetting: setting !== null,
+                parentCount: parents.length,
+            }),
+            parentCalendarIds: parents
+                .map((row) => row.parentCalendarId)
+                .sort(),
+            operationMode: setting?.operationMode ?? null,
+            cancelledCalendarIds: cancellations
+                .map((row) => row.cancellableCalendarId)
+                .sort(),
+        };
     }
 
     async findManyByServiceName(params: {

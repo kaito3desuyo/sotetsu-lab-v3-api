@@ -1,0 +1,37 @@
+import type { SpecialDayTripScope } from '../../calendar/domain/special-day.js';
+import type { ItinerarySegment } from './itinerary-link-rule.domain.js';
+
+/**
+ * 臨時ダイヤ S の日の区間だけに絞る。OperationQuery の #notOtherSpecialTrip（scope あり）と同じ 2 つの条件。
+ * - 列車のダイヤが臨時で、運用のダイヤとも S とも違えば外す
+ * - 運用のダイヤが S でなく、列車のダイヤが S が運休させる運休日つきのダイヤなら外す
+ * operationCalendarId・tripCalendarSpecial が無い区間は、その条件を当てずに残す。
+ */
+export function filterSegmentsForSpecialDay(
+    segments: readonly ItinerarySegment[],
+    scope: SpecialDayTripScope,
+): ItinerarySegment[] {
+    const { specialCalendarId, cancelledCalendarIds } = scope;
+    return segments.filter((segment) => {
+        const { operationCalendarId, tripCalendarId, tripCalendarSpecial } =
+            segment;
+        if (
+            tripCalendarSpecial === true &&
+            operationCalendarId !== undefined &&
+            tripCalendarId != null &&
+            tripCalendarId !== operationCalendarId &&
+            tripCalendarId !== specialCalendarId
+        ) {
+            return false;
+        }
+        if (
+            operationCalendarId !== undefined &&
+            operationCalendarId !== specialCalendarId &&
+            tripCalendarId != null &&
+            cancelledCalendarIds.includes(tripCalendarId)
+        ) {
+            return false;
+        }
+        return true;
+    });
+}

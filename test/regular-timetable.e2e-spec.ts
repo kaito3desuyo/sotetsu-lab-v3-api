@@ -5,6 +5,7 @@ import { dayPatternOf } from '../src/libs/calendar/domain/calendar-rule.js';
 import { CalendarDateCommand } from '../src/libs/calendar/infrastructure/command/calendar-date.command.js';
 import { CalendarDateModel } from '../src/libs/calendar/infrastructure/models/calendar-date.model.js';
 import { CalendarParentModel } from '../src/libs/calendar/infrastructure/models/calendar-parent.model.js';
+import { CalendarCancellationSourceModel } from '../src/libs/calendar/infrastructure/models/calendar-cancellation-source.model.js';
 import { CalendarSpecialSettingModel } from '../src/libs/calendar/infrastructure/models/calendar-special-setting.model.js';
 import { CalendarModel } from '../src/libs/calendar/infrastructure/models/calendar.model.js';
 import { CalendarQuery } from '../src/libs/calendar/infrastructure/queries/calendar.query.js';
@@ -131,6 +132,7 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
                 manager.getRepository(CalendarDateModel),
                 manager.getRepository(CalendarParentModel),
                 manager.getRepository(CalendarSpecialSettingModel),
+                manager.getRepository(CalendarCancellationSourceModel),
             );
             const pair = async (name: string): Promise<string> => {
                 const rows: { id: string }[] = await runner.query(

@@ -11,6 +11,7 @@ import { CalendarRepository } from './infrastructure/repositories/calendar.repos
 import { TripLibsModule } from '../trip/trip.libs.module.js';
 import { TimetableSnapshotLoader } from './usecase/timetable-snapshot.loader.js';
 import { DailyTimetableReader } from './usecase/daily-timetable.reader.js';
+import { SpecialDayReader } from './usecase/special-day.reader.js';
 import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
 
 @Module({
@@ -31,6 +32,7 @@ import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
         CalendarRepository,
         TimetableSnapshotLoader,
         DailyTimetableReader,
+        SpecialDayReader,
     ],
     providers: [
         CalendarQuery,
@@ -39,6 +41,7 @@ import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
         CalendarRepository,
         TimetableSnapshotLoader,
         DailyTimetableReader,
+        SpecialDayReader,
     ],
 })
 export class CalendarLibsModule {}

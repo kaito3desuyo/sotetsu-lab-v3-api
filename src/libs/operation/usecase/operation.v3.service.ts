@@ -1,12 +1,21 @@
 import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
+import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import {
     parseFieldsOnly,
     parseSelection,
 } from '../../../core/utils/selection/parse-selection.js';
 import { serializeSelection } from '../../../core/utils/selection/serialize-selection.js';
+import {
+    type SpecialDay,
+    type SpecialDayTripScope,
+    resolveSpecialDay,
+    specialDayOperationCalendarIds,
+} from '../../calendar/domain/special-day.js';
 import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
+import { SpecialDayReader } from '../../calendar/usecase/special-day.reader.js';
+import { filterSegmentsForSpecialDay } from '../domain/special-day-segments.js';
 import { buildOperationCurrentPosition } from './read-models/operation-current-position.read-model.js';
 import { VehicleItineraryReadModel } from './read-models/vehicle-itinerary.read-model.js';
 import { ItinerarySegmentReader } from './itinerary-segment.reader.js';
@@ -40,6 +49,7 @@ export class OperationV3Service {
         private readonly itinerarySegmentReader: ItinerarySegmentReader,
         private readonly operationCurrentPositionReader: OperationCurrentPositionReader,
         private readonly dailyTimetableReader: DailyTimetableReader,
+        private readonly specialDayReader: SpecialDayReader,
     ) {}
 
     findAllGroups(): OperationGroupDto[] {
@@ -49,15 +59,20 @@ export class OperationV3Service {
     /** `fields` があれば選んだ列だけを返す（docs/adr/0010-v3-include-and-fields.md） */
     async findManyByCalendarId(params: {
         calendarId: string;
+        asSpecial?: string;
         include?: unknown;
         fields?: unknown;
     }): Promise<OperationDetailsDto[] | Record<string, unknown>[]> {
-        const { calendarId, include, fields } = params;
+        const { calendarId, asSpecial, include, fields } = params;
         const tree = OPERATIONS_BY_CALENDAR_SELECTION_TREE;
         const selection = parseFieldsOnly({ include, fields }, tree);
-        const result = await this.operationQuery.findManyByCalendarId({
-            calendarId,
-        });
+        const result = asSpecial
+            ? await this.operationQuery.findManyByCalendarIds({
+                  calendarIds: (
+                      await this.#resolveSpecialDay(asSpecial, calendarId)
+                  ).operationCalendarIds,
+              })
+            : await this.operationQuery.findManyByCalendarId({ calendarId });
         if (!selection) return result;
         return result.map((o) => serializeSelection(o, tree, selection));
     }
@@ -168,19 +183,29 @@ export class OperationV3Service {
     /** `include`・`fields` があれば選んだ関連・列だけを返す（docs/adr/0010-v3-include-and-fields.md） */
     async findManyWithTrips(params: {
         calendarId: string;
+        asSpecial?: string;
         include?: unknown;
         fields?: unknown;
     }): Promise<OperationWithTripsDto[] | Record<string, unknown>[]> {
-        const { calendarId, include, fields } = params;
+        const { calendarId, asSpecial, include, fields } = params;
         const selection = parseSelection(
             { include, fields },
             OPERATION_WITH_TRIPS_SELECTION_TREE,
         );
+        const target = asSpecial
+            ? await this.#resolveSpecialDay(asSpecial, calendarId)
+            : undefined;
+        const queryParams = target
+            ? {
+                  calendarIds: target.operationCalendarIds,
+                  scope: target.tripScope,
+              }
+            : { calendarIds: [calendarId] };
         if (!selection) {
-            return this.operationQuery.findManyWithTrips({ calendarId });
+            return this.operationQuery.findManyWithTrips(queryParams);
         }
         return this.operationQuery.findManyWithTripsWithSelection(
-            { calendarId },
+            queryParams,
             selection,
         );
     }
@@ -188,37 +213,74 @@ export class OperationV3Service {
     /** `include`・`fields` があれば選んだ関連・列だけを返す（docs/adr/0010-v3-include-and-fields.md） */
     async findOneWithTrips(params: {
         operationId: string;
+        asSpecial?: string;
         include?: unknown;
         fields?: unknown;
     }): Promise<OperationWithTripsDto | Record<string, unknown> | null> {
-        const { operationId, include, fields } = params;
+        const { operationId, asSpecial, include, fields } = params;
         const selection = parseSelection(
             { include, fields },
             OPERATION_WITH_TRIPS_SELECTION_TREE,
         );
+        let queryParams: { operationId: string; scope?: SpecialDayTripScope } =
+            { operationId };
+        if (asSpecial) {
+            const source = await this.specialDayReader.load(asSpecial);
+            const [row] =
+                await this.operationQuery.findCalendarIdByOperationIds({
+                    operationIds: [operationId],
+                });
+            if (!row) return null;
+            if (
+                !specialDayOperationCalendarIds(source).includes(row.calendarId)
+            ) {
+                throw new UseCaseError(
+                    '運用が臨時ダイヤの日の運用ではありません',
+                    { operationId, specialCalendarId: asSpecial },
+                );
+            }
+            queryParams = {
+                operationId,
+                scope: {
+                    specialCalendarId: source.id,
+                    cancelledCalendarIds: source.cancelledCalendarIds,
+                },
+            };
+        }
         if (!selection) {
-            return this.operationQuery.findOneWithTrips({ operationId });
+            return this.operationQuery.findOneWithTrips(queryParams);
         }
         return this.operationQuery.findOneWithTripsWithSelection(
-            { operationId },
+            queryParams,
             selection,
         );
+    }
+
+    /** S を読み、calendarId の日の運用のダイヤと列車を外す範囲を決める */
+    async #resolveSpecialDay(
+        asSpecial: string,
+        calendarId: string,
+    ): Promise<SpecialDay> {
+        const source = await this.specialDayReader.load(asSpecial);
+        return resolveSpecialDay(source, calendarId);
     }
 
     /** `fields` があれば選んだ項目だけを返す（read-model なので include は受けない。docs/adr/0010-v3-include-and-fields.md） */
     async findManyItineraryLinks(params: {
         calendarId?: string;
         date?: string;
+        asSpecial?: string;
         include?: unknown;
         fields?: unknown;
     }): Promise<OperationItineraryLinkDto[] | Record<string, unknown>[]> {
-        const { calendarId, date, include, fields } = params;
+        const { calendarId, date, asSpecial, include, fields } = params;
         const tree = OPERATION_ITINERARY_LINK_SELECTION_TREE;
         const selection = parseFieldsOnly({ include, fields }, tree);
 
         const segments = await this.loadItinerarySegments({
             calendarId,
             date,
+            asSpecial,
         });
         const result = buildOperationItineraryLinks(
             VehicleItineraryReadModel.create(segments),
@@ -230,12 +292,25 @@ export class OperationV3Service {
         return result.map((o) => serializeSelection(o, tree, selection));
     }
 
-    /** calendarId か date（その日の運用のカレンダー）のどちらかで区間を読む */
+    /**
+     * calendarId か date（その日の運用のカレンダー）のどちらかで区間を読む。
+     * asSpecial があれば、S の日の運用のダイヤの区間を読み、S の日の規則で絞る。
+     */
     private async loadItinerarySegments(params: {
         calendarId?: string;
         date?: string;
+        asSpecial?: string;
     }): Promise<ItinerarySegment[]> {
-        const { calendarId, date } = params;
+        const { calendarId, date, asSpecial } = params;
+        if (calendarId !== undefined && asSpecial) {
+            const { operationCalendarIds, tripScope } =
+                await this.#resolveSpecialDay(asSpecial, calendarId);
+            const segments =
+                await this.itinerarySegmentReader.findManyByCalendarIds({
+                    calendarIds: operationCalendarIds,
+                });
+            return filterSegmentsForSpecialDay(segments, tripScope);
+        }
         if (calendarId !== undefined) {
             return this.itinerarySegmentReader.findManyByCalendarId({
                 calendarId,

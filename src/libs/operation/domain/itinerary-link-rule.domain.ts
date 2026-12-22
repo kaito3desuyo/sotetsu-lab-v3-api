@@ -26,6 +26,12 @@ export interface ItinerarySegment {
     depotIn?: boolean;
     /** その列車が出庫（trips.depot_out）か */
     depotOut?: boolean;
+    /** その区間の運用のダイヤ（operations.calendar_id）。臨時ダイヤの日の絞り込み用 */
+    operationCalendarId?: string;
+    /** その列車のダイヤ（trips.calendar_id） */
+    tripCalendarId?: string | null;
+    /** その列車のダイヤが臨時ダイヤか（calendar_special_settings がある） */
+    tripCalendarSpecial?: boolean;
 }
 
 export type ItineraryRule = 1 | 2 | 3;
