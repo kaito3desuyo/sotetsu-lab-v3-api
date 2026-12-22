@@ -67,6 +67,30 @@ describe('OperationV3Controller (itinerary-links / next-operation-candidates)', 
         expect(service.findOneWithTrips).not.toHaveBeenCalled();
     });
 
+    it('GET /itinerary-links?calendarId=&asSpecial= は asSpecial を渡す', async () => {
+        const res = await request(app.getHttpServer()).get(
+            `/itinerary-links?calendarId=${CALENDAR_ID}&asSpecial=${CALENDAR_ID}`,
+        );
+
+        expect(res.status).toBe(200);
+        expect(service.findManyItineraryLinks).toHaveBeenCalledWith({
+            calendarId: CALENDAR_ID,
+            asSpecial: CALENDAR_ID,
+        });
+    });
+
+    it('GET /itinerary-links?date=&asSpecial= は検証エラー（asSpecial は date と一緒に使えない）', async () => {
+        const res = await request(app.getHttpServer()).get(
+            `/itinerary-links?date=2026-12-22&asSpecial=${CALENDAR_ID}`,
+        );
+
+        expect(res.status).toBe(validationPipeOptions.errorHttpStatusCode);
+        expect(JSON.stringify(res.body)).toContain(
+            'asSpecial は date と一緒に使えません',
+        );
+        expect(service.findManyItineraryLinks).not.toHaveBeenCalled();
+    });
+
     it.each([
         ['/itinerary-links'],
         ['/itinerary-links?calendarId=abc'],

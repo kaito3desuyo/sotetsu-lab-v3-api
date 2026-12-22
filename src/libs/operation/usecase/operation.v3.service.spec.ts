@@ -957,4 +957,64 @@ describe('OperationV3Service - asSpecial（臨時ダイヤの日の運用）', (
             );
         });
     });
+
+    describe('findManyItineraryLinks', () => {
+        const segment = (
+            id: string,
+            operationNumber: string,
+            tripCalendarId: string | null,
+            tripCalendarSpecial: boolean,
+            next: string | null,
+            start: number,
+        ) => ({
+            id,
+            tripId: `t-${id}`,
+            tripBlockId: `b-${id}`,
+            operationId: `o-${operationNumber}`,
+            operationNumber,
+            startStationId: 'a',
+            endStationId: 'b',
+            startSeconds: start,
+            endSeconds: start + 10,
+            nextTripOperationListId: next,
+            operationCalendarId: 'P',
+            tripCalendarId,
+            tripCalendarSpecial,
+        });
+        const segments = [
+            segment('a', '11', 'P', false, 'b', 0),
+            // 別の臨時ダイヤ T の列車だけを持つ運用
+            segment('b', '12', 'T', true, null, 100),
+        ];
+
+        it('asSpecial があれば、S の日の運用のダイヤの区間を読み、外した列車だけを持つ運用へのつながりは返さない', async () => {
+            mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue(
+                segments,
+            );
+
+            const result = await service.findManyItineraryLinks({
+                calendarId: 'P',
+                asSpecial: 'S',
+            });
+
+            expect(mockSpecialDayReader.load).toHaveBeenCalledWith('S');
+            expect(
+                mockItinerarySegmentReader.findManyByCalendarIds,
+            ).toHaveBeenCalledWith({ calendarIds: ['P', 'S'] });
+            expect(result).toEqual([]);
+        });
+
+        it('asSpecial なしなら今と同じ（外さない）', async () => {
+            mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue(
+                segments,
+            );
+
+            const result = await service.findManyItineraryLinks({
+                calendarId: 'P',
+            });
+
+            expect(mockSpecialDayReader.load).not.toHaveBeenCalled();
+            expect(result).toHaveLength(2);
+        });
+    });
 });

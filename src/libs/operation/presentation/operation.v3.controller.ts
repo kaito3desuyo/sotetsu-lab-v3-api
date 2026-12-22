@@ -113,6 +113,7 @@ export class OperationV3Controller {
         return this.operationV3Service.findManyItineraryLinks({
             calendarId: query.calendarId,
             date: query.date,
+            asSpecial: query.asSpecial,
             include,
             fields,
         });

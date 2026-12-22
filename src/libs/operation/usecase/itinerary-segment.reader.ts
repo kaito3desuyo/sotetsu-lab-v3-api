@@ -16,7 +16,7 @@ export class ItinerarySegmentReader {
         calendarId: string;
     }): Promise<ItinerarySegment[]> {
         return this.sharedCache.getOrLoad<ItinerarySegment[]>({
-            namespace: 'itinerary-segments-v2',
+            namespace: 'itinerary-segments-v3',
             key: [params.calendarId],
             tags: calendarCacheTags([params.calendarId]),
             load: () => this.itinerarySegmentQuery.findManyByCalendarId(params),

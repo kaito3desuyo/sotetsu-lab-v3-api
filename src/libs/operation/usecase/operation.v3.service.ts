@@ -15,6 +15,7 @@ import {
 } from '../../calendar/domain/special-day.js';
 import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { SpecialDayReader } from '../../calendar/usecase/special-day.reader.js';
+import { filterSegmentsForSpecialDay } from '../domain/special-day-segments.js';
 import { buildOperationCurrentPosition } from './read-models/operation-current-position.read-model.js';
 import { VehicleItineraryReadModel } from './read-models/vehicle-itinerary.read-model.js';
 import { ItinerarySegmentReader } from './itinerary-segment.reader.js';
@@ -268,16 +269,18 @@ export class OperationV3Service {
     async findManyItineraryLinks(params: {
         calendarId?: string;
         date?: string;
+        asSpecial?: string;
         include?: unknown;
         fields?: unknown;
     }): Promise<OperationItineraryLinkDto[] | Record<string, unknown>[]> {
-        const { calendarId, date, include, fields } = params;
+        const { calendarId, date, asSpecial, include, fields } = params;
         const tree = OPERATION_ITINERARY_LINK_SELECTION_TREE;
         const selection = parseFieldsOnly({ include, fields }, tree);
 
         const segments = await this.loadItinerarySegments({
             calendarId,
             date,
+            asSpecial,
         });
         const result = buildOperationItineraryLinks(
             VehicleItineraryReadModel.create(segments),
@@ -289,12 +292,25 @@ export class OperationV3Service {
         return result.map((o) => serializeSelection(o, tree, selection));
     }
 
-    /** calendarId か date（その日の運用のカレンダー）のどちらかで区間を読む */
+    /**
+     * calendarId か date（その日の運用のカレンダー）のどちらかで区間を読む。
+     * asSpecial があれば、S の日の運用のダイヤの区間を読み、S の日の規則で絞る。
+     */
     private async loadItinerarySegments(params: {
         calendarId?: string;
         date?: string;
+        asSpecial?: string;
     }): Promise<ItinerarySegment[]> {
-        const { calendarId, date } = params;
+        const { calendarId, date, asSpecial } = params;
+        if (calendarId !== undefined && asSpecial) {
+            const { operationCalendarIds, tripScope } =
+                await this.#resolveSpecialDay(asSpecial, calendarId);
+            const segments =
+                await this.itinerarySegmentReader.findManyByCalendarIds({
+                    calendarIds: operationCalendarIds,
+                });
+            return filterSegmentsForSpecialDay(segments, tripScope);
+        }
         if (calendarId !== undefined) {
             return this.itinerarySegmentReader.findManyByCalendarId({
                 calendarId,
