@@ -5,6 +5,7 @@ import { CalendarDateModel } from '../models/calendar-date.model.js';
 import { CalendarModel } from '../models/calendar.model.js';
 import { CalendarParentModel } from '../models/calendar-parent.model.js';
 import { CalendarSpecialSettingModel } from '../models/calendar-special-setting.model.js';
+import { CalendarCancellationSourceModel } from '../models/calendar-cancellation-source.model.js';
 import { CalendarQuery } from './calendar.query.js';
 
 type AnyMock = MockedFunction<(...args: any[]) => any>;
@@ -126,6 +127,12 @@ describe('CalendarQuery - findOneBySpecificDate', () => {
                     useValue: {
                         createQueryBuilder: settingCreateQueryBuilder,
                     },
+                },
+                {
+                    provide: getRepositoryToken(
+                        CalendarCancellationSourceModel,
+                    ),
+                    useValue: {},
                 },
             ],
         }).compile();
@@ -356,6 +363,7 @@ describe('CalendarQuery - findChildCalendarIds', () => {
             {} as never,
             parentRepo as never,
             {} as never,
+            {} as never,
         );
         return { qb, query, parentRepo };
     }
@@ -401,5 +409,79 @@ describe('CalendarQuery - findChildCalendarIds', () => {
             }),
         ).toEqual([]);
         expect(parentRepo.createQueryBuilder).not.toHaveBeenCalled();
+    });
+});
+
+describe('CalendarQuery - findOneSpecialDaySource', () => {
+    function repo(method: 'getOne' | 'getMany', result: unknown) {
+        const qb: Record<string, AnyMock> = {};
+        for (const m of ['select', 'where', 'orderBy']) {
+            qb[m] = vi.fn().mockReturnValue(qb);
+        }
+        qb[method] = vi.fn().mockResolvedValue(result);
+        return { createQueryBuilder: vi.fn().mockReturnValue(qb) };
+    }
+
+    function build(params: {
+        calendar: unknown;
+        parents: unknown[];
+        setting: unknown;
+        cancellations: unknown[];
+    }) {
+        return new CalendarQuery(
+            repo('getOne', params.calendar) as never,
+            {} as never,
+            repo('getMany', params.parents) as never,
+            repo('getOne', params.setting) as never,
+            repo('getMany', params.cancellations) as never,
+        );
+    }
+
+    it('親・設定・運休させる元を読み、昇順で返す', async () => {
+        const query = build({
+            calendar: { id: 'S' },
+            parents: [{ parentCalendarId: 'p2' }, { parentCalendarId: 'p1' }],
+            setting: { calendarId: 'S', operationMode: 'append' },
+            cancellations: [
+                { cancellableCalendarId: 'c2' },
+                { cancellableCalendarId: 'c1' },
+            ],
+        });
+
+        expect(await query.findOneSpecialDaySource({ id: 'S' })).toEqual({
+            id: 'S',
+            kind: 'special',
+            parentCalendarIds: ['p1', 'p2'],
+            operationMode: 'append',
+            cancelledCalendarIds: ['c1', 'c2'],
+        });
+    });
+
+    it('カレンダーが無ければ null', async () => {
+        const query = build({
+            calendar: null,
+            parents: [],
+            setting: null,
+            cancellations: [],
+        });
+
+        expect(await query.findOneSpecialDaySource({ id: 'S' })).toBeNull();
+    });
+
+    it('臨時でなくても返す（設定が無く親があれば cancellable）', async () => {
+        const query = build({
+            calendar: { id: 'C' },
+            parents: [{ parentCalendarId: 'p1' }],
+            setting: null,
+            cancellations: [],
+        });
+
+        expect(await query.findOneSpecialDaySource({ id: 'C' })).toEqual({
+            id: 'C',
+            kind: 'cancellable',
+            parentCalendarIds: ['p1'],
+            operationMode: null,
+            cancelledCalendarIds: [],
+        });
     });
 });

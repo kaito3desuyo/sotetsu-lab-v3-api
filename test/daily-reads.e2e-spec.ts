@@ -4,6 +4,7 @@ import { RegularCalendar } from '../src/libs/calendar/domain/calendar.domain.js'
 import { CalendarDateModel } from '../src/libs/calendar/infrastructure/models/calendar-date.model.js';
 import { CalendarModel } from '../src/libs/calendar/infrastructure/models/calendar.model.js';
 import { CalendarParentModel } from '../src/libs/calendar/infrastructure/models/calendar-parent.model.js';
+import { CalendarCancellationSourceModel } from '../src/libs/calendar/infrastructure/models/calendar-cancellation-source.model.js';
 import { CalendarSpecialSettingModel } from '../src/libs/calendar/infrastructure/models/calendar-special-setting.model.js';
 import { CalendarQuery } from '../src/libs/calendar/infrastructure/queries/calendar.query.js';
 import { SpecialTimetableQuery } from '../src/libs/calendar/infrastructure/queries/special-timetable.query.js';
@@ -93,6 +94,7 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
                 manager.getRepository(CalendarDateModel),
                 manager.getRepository(CalendarParentModel),
                 manager.getRepository(CalendarSpecialSettingModel),
+                manager.getRepository(CalendarCancellationSourceModel),
             );
             const reader = new DailyTimetableReader(calendarQuery);
             // 列車の取得は使わない依存を呼ばないので、空の stub を型だけ付けて渡す
