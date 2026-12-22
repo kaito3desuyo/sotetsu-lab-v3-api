@@ -10,6 +10,7 @@ import { CalendarQuery } from '../src/libs/calendar/infrastructure/queries/calen
 import { SpecialTimetableQuery } from '../src/libs/calendar/infrastructure/queries/special-timetable.query.js';
 import { CalendarRepository } from '../src/libs/calendar/infrastructure/repositories/calendar.repository.js';
 import { DailyTimetableReader } from '../src/libs/calendar/usecase/daily-timetable.reader.js';
+import { SpecialDayReader } from '../src/libs/calendar/usecase/special-day.reader.js';
 import { SpecialTimetableV3Service } from '../src/libs/calendar/usecase/special-timetable.v3.service.js';
 import { TimetableSnapshotLoader } from '../src/libs/calendar/usecase/timetable-snapshot.loader.js';
 import { CdnInvalidation } from '../src/core/modules/cdn-invalidation/cdn-invalidation.js';
@@ -225,6 +226,7 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
                 unused<ItinerarySegmentReader>(),
                 unused<OperationCurrentPositionReader>(),
                 reader,
+                unused<SpecialDayReader>(),
             );
             const active = (await operationService.findManyActive({
                 date: day,

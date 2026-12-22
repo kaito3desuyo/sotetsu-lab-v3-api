@@ -22,6 +22,8 @@ describe('OperationV3Controller (itinerary-links / next-operation-candidates)', 
         findManyItineraryLinks: vi.fn(),
         findManyNextSegmentCandidates: vi.fn(),
         findOneWithTrips: vi.fn(),
+        findManyByCalendarId: vi.fn(),
+        findManyWithTrips: vi.fn(),
     };
 
     beforeAll(async () => {
@@ -159,6 +161,9 @@ describe('OperationV3Controller（日付・期間・時刻・UUID の並びの�
         findManyBySpecificPeriod: vi.fn(),
         findManyWithCurrentPosition: vi.fn(),
         findOneWithCurrentPosition: vi.fn(),
+        findManyByCalendarId: vi.fn(),
+        findManyWithTrips: vi.fn(),
+        findOneWithTrips: vi.fn(),
     };
 
     beforeAll(async () => {
@@ -283,5 +288,47 @@ describe('OperationV3Controller（日付・期間・時刻・UUID の並びの�
         );
         expect(ng.status).toBe(UNPROCESSABLE);
         expect(service.findOneWithCurrentPosition).not.toHaveBeenCalled();
+    });
+
+    describe('asSpecial', () => {
+        const SPECIAL_ID = '7c1d2e3f-4a5b-4c6d-8e7f-1a2b3c4d5e6f';
+
+        beforeEach(() => {
+            service.findManyByCalendarId.mockResolvedValue([]);
+            service.findManyWithTrips.mockResolvedValue([]);
+            service.findOneWithTrips.mockResolvedValue(null);
+        });
+
+        it.each([
+            [`/calendar/${CALENDAR_ID}`, 'findManyByCalendarId'],
+            [`/calendar/${CALENDAR_ID}/trips`, 'findManyWithTrips'],
+            [`/${OTHER_ID}/trips`, 'findOneWithTrips'],
+        ] as const)(
+            '%s は asSpecial を service に渡す',
+            async (path, method) => {
+                const res = await request(app.getHttpServer()).get(
+                    `${path}?asSpecial=${SPECIAL_ID}`,
+                );
+                expect(res.status).toBe(200);
+                expect(service[method]).toHaveBeenCalledWith(
+                    expect.objectContaining({ asSpecial: SPECIAL_ID }),
+                );
+            },
+        );
+
+        it.each([
+            [`/calendar/${CALENDAR_ID}`, 'findManyByCalendarId'],
+            [`/calendar/${CALENDAR_ID}/trips`, 'findManyWithTrips'],
+            [`/${OTHER_ID}/trips`, 'findOneWithTrips'],
+        ] as const)(
+            '%s は不正な asSpecial を 422 にする',
+            async (path, method) => {
+                const res = await request(app.getHttpServer()).get(
+                    `${path}?asSpecial=abc`,
+                );
+                expect(res.status).toBe(UNPROCESSABLE);
+                expect(service[method]).not.toHaveBeenCalled();
+            },
+        );
     });
 });
