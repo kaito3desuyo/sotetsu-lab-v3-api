@@ -49,6 +49,7 @@ const TABLE: [AnyController, string, string][] = [
     // C 時刻表
     [TripBlockV3Controller, 'findManyByFilter', TIMETABLE],
     [TripBlockV3Controller, 'findOneById', TIMETABLE],
+    [TripBlockV3Controller, 'findTripSummaries', TIMETABLE],
     [OperationV3Controller, 'findManyByCalendarId', TIMETABLE],
     [OperationV3Controller, 'findManyActive', TIMETABLE],
     [OperationV3Controller, 'findManyWithTrips', TIMETABLE],
@@ -95,8 +96,8 @@ const read = (controller: AnyController, method: string) =>
     );
 
 describe('v3 GET の Cache-Control', () => {
-    it('表は 34 本', () => {
-        expect(TABLE).toHaveLength(34);
+    it('表は 35 本', () => {
+        expect(TABLE).toHaveLength(35);
     });
 
     it.each(TABLE.map(([c, m, v]) => [`${c.name}.${m}`, c, m, v] as const))(
