@@ -15,6 +15,7 @@ import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.qu
 import { TripBlock } from '../domain/trip-block.domain.js';
 import { TripBlockCommand } from '../infrastructure/commands/trip-block.command.js';
 import { TripBlockQuery } from '../infrastructure/queries/trip-block.query.js';
+import { TripSummaryQuery } from '../infrastructure/queries/trip-summary.query.js';
 import {
     TripBlockDomainBuilder,
     TripBlocksDomainBuilder,
@@ -24,6 +25,7 @@ import { CreateTripBlockDto } from './dtos/create-trip-block.dto.js';
 import { DeleteTripFromTripBlockDto } from './dtos/delete-trip-from-trip-block.dto.js';
 import { ReplaceTripBlockDto } from './dtos/replace-trip-block.dto.js';
 import { TripBlockDetailsDto } from './dtos/trip-block-details.dto.js';
+import { TripSummaryDto } from './dtos/trip-summary.dto.js';
 import { TRIP_BLOCK_SELECTION_TREE } from './trip-block-selection.js';
 
 interface TripLike {
@@ -71,6 +73,7 @@ export class TripBlockV3Service {
         private readonly sharedCache: SharedCache,
         private readonly calendarQuery: CalendarQuery,
         private readonly operationQuery: OperationQuery,
+        private readonly tripSummaryQuery: TripSummaryQuery,
     ) {}
 
     /** そのダイヤの画面の CDN キャッシュと共有キャッシュを捨てる（どちらも reject しない） */
@@ -277,6 +280,39 @@ export class TripBlockV3Service {
                           tripDirection,
                       }),
         });
+    }
+
+    /** 列車の一覧（始発と終着だけ）。定期を渡すと、その子の運休日つきも束ねる */
+    async findTripSummaries(params: {
+        calendarId: string;
+        tripDirection: number;
+        stationId?: string;
+        bypassCache?: boolean;
+    }): Promise<TripSummaryDto[]> {
+        const { calendarId, tripDirection, stationId, bypassCache } = params;
+        const calendarIds = await this.#expandCalendarIds(
+            { calendarId },
+            bypassCache,
+        );
+        return this.sharedCache.getOrLoad<TripSummaryDto[]>({
+            namespace: 'trip-summaries-v2',
+            key: [calendarIds.join(','), tripDirection, stationId ?? ''],
+            tags: calendarCacheTags(calendarIds),
+            bypass: bypassCache,
+            load: () =>
+                this.tripSummaryQuery.findManyByCalendarIds({
+                    calendarIds,
+                    tripDirection,
+                    stationId,
+                }),
+        });
+    }
+
+    /** グループ（trip block）の列車の要約。共有キャッシュには載せない */
+    async findTripSummariesByTripBlockId(
+        id: string,
+    ): Promise<TripSummaryDto[]> {
+        return this.tripSummaryQuery.findManyByTripBlockId(id);
     }
 
     /** 取るカレンダーの id を昇順で返す */
