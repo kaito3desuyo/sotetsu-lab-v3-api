@@ -241,21 +241,21 @@ describe('toTripSummaryDto: 運用と駅', () => {
     it('駅の時刻は出発があれば出発、無ければ到着。列が無ければ null', () => {
         const dep = toTripSummaryDto({
             ...baseRaw,
-            stationArrivalDays: 0,
+            stationArrivalDays: 1,
             stationArrivalTime: '05:09:00',
-            stationDepartureDays: 0,
+            stationDepartureDays: 1,
             stationDepartureTime: '05:10:00',
         });
-        expect(dep.stationDays).toBe(0);
+        expect(dep.stationDays).toBe(1);
         expect(dep.stationTime).toBe('05:10:00');
         const arr = toTripSummaryDto({
             ...baseRaw,
-            stationArrivalDays: 1,
+            stationArrivalDays: 2,
             stationArrivalTime: '00:09:00',
             stationDepartureDays: null,
             stationDepartureTime: null,
         });
-        expect(arr.stationDays).toBe(1);
+        expect(arr.stationDays).toBe(2);
         expect(arr.stationTime).toBe('00:09:00');
         const none = toTripSummaryDto(baseRaw);
         expect(none.stationDays).toBeNull();
