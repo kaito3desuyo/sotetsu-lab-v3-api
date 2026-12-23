@@ -26,12 +26,21 @@ export interface TripSummaryRaw {
     lastDepartureTime: string | null;
     /** count は文字列で来る */
     groupSize: string | number;
+    operationIds?: string[] | null;
+    /** 駅の列は stationId を渡したときだけ付く */
+    stationArrivalDays?: number | null;
+    stationArrivalTime?: string | null;
+    stationDepartureDays?: number | null;
+    stationDepartureTime?: string | null;
 }
 
 /** 始発は出発（無ければ到着）、終着は到着（無ければ出発）を使う */
 export const toTripSummaryDto = (raw: TripSummaryRaw): TripSummaryDto => {
     const useFirstDeparture = raw.firstDepartureTime !== null;
     const useLastArrival = raw.lastArrivalTime !== null;
+    const useStationDeparture =
+        raw.stationDepartureTime !== null &&
+        raw.stationDepartureTime !== undefined;
     return {
         tripId: raw.tripId,
         tripNumber: raw.tripNumber,
@@ -52,6 +61,15 @@ export const toTripSummaryDto = (raw: TripSummaryRaw): TripSummaryDto => {
         lastDays: useLastArrival ? raw.lastArrivalDays : raw.lastDepartureDays,
         lastTime: useLastArrival ? raw.lastArrivalTime : raw.lastDepartureTime,
         groupSize: Number(raw.groupSize),
+        operationIds: raw.operationIds ?? [],
+        stationDays:
+            (useStationDeparture
+                ? raw.stationDepartureDays
+                : raw.stationArrivalDays) ?? null,
+        stationTime:
+            (useStationDeparture
+                ? raw.stationDepartureTime
+                : raw.stationArrivalTime) ?? null,
     };
 };
 
@@ -59,6 +77,17 @@ export const toTripSummaryDto = (raw: TripSummaryRaw): TripSummaryDto => {
 const timeSubQuery = (column: string, edge: 'first' | 'last'): string =>
     `(SELECT tm.${column} FROM times tm WHERE tm.trip_id = trip.id ` +
     `ORDER BY tm.stop_sequence ${edge === 'first' ? 'ASC' : 'DESC'} LIMIT 1)`;
+
+/** その列車がその駅に停まる行（時刻があり、通過でない）の条件 */
+const STOP_AT_STATION_CONDITION =
+    'tm.trip_id = trip.id AND tm.station_id = :stationId ' +
+    'AND (tm.arrival_time IS NOT NULL OR tm.departure_time IS NOT NULL) ' +
+    'AND NOT (tm.pickup_type = 1 AND tm.dropoff_type = 1)';
+
+/** 停車駅の行のうち stop_sequence が最小の 1 行から列を 1 つ取る相関サブクエリ */
+const stationTimeSubQuery = (column: string): string =>
+    `(SELECT tm.${column} FROM times tm WHERE ${STOP_AT_STATION_CONDITION} ` +
+    'ORDER BY tm.stop_sequence ASC LIMIT 1)';
 
 @Injectable()
 export class TripSummaryQuery {
@@ -70,11 +99,37 @@ export class TripSummaryQuery {
     async findManyByCalendarIds(params: {
         calendarIds: string[];
         tripDirection: number;
+        stationId?: string;
     }): Promise<TripSummaryDto[]> {
-        const { calendarIds, tripDirection } = params;
-        const rows = await this.#baseQuery()
+        const { calendarIds, tripDirection, stationId } = params;
+        const qb = this.#baseQuery()
             .where('trip.calendar_id IN (:...calendarIds)', { calendarIds })
-            .andWhere('trip.trip_direction = :tripDirection', { tripDirection })
+            .andWhere('trip.trip_direction = :tripDirection', {
+                tripDirection,
+            });
+        if (stationId) {
+            qb.addSelect(
+                stationTimeSubQuery('arrival_days'),
+                'stationArrivalDays',
+            )
+                .addSelect(
+                    stationTimeSubQuery('arrival_time'),
+                    'stationArrivalTime',
+                )
+                .addSelect(
+                    stationTimeSubQuery('departure_days'),
+                    'stationDepartureDays',
+                )
+                .addSelect(
+                    stationTimeSubQuery('departure_time'),
+                    'stationDepartureTime',
+                )
+                .andWhere(
+                    `EXISTS (SELECT 1 FROM times tm WHERE ${STOP_AT_STATION_CONDITION})`,
+                    { stationId },
+                );
+        }
+        const rows = await qb
             .orderBy('"firstDays"', 'ASC', 'NULLS LAST')
             .addOrderBy('"firstTime"', 'ASC', 'NULLS LAST')
             .addOrderBy('trip.trip_number', 'ASC')
@@ -156,6 +211,10 @@ export class TripSummaryQuery {
                 .addSelect(
                     '(SELECT COUNT(*) FROM trips g WHERE g.trip_block_id = trip.trip_block_id)',
                     'groupSize',
+                )
+                .addSelect(
+                    'ARRAY(SELECT DISTINCT tol.operation_id::text FROM trip_operation_lists tol WHERE tol.trip_id = trip.id ORDER BY 1)',
+                    'operationIds',
                 )
                 .innerJoin('trip_classes', 'tc', 'tc.id = trip.trip_class_id')
         );

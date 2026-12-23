@@ -16,4 +16,9 @@ export interface TripSummaryDto {
     lastTime: string | null;
     /** 同じ trip_block_id の列車の数 */
     groupSize: number;
+    /** その列車が載る運用の id（重複なし・昇順。無ければ空） */
+    operationIds: string[];
+    /** 停車駅で絞ったときの、その駅の日数と時刻（発車があれば発車、無ければ到着）。絞らないときは null */
+    stationDays: number | null;
+    stationTime: string | null; // 'HH:mm:ss'
 }

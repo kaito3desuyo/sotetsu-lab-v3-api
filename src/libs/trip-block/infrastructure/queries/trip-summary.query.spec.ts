@@ -114,6 +114,43 @@ describe('TripSummaryQuery', () => {
         );
     });
 
+    it('stationId なし: EXISTS を足さず、運用の列を選ぶ', async () => {
+        await query.findManyByCalendarIds({
+            calendarIds: ['c1'],
+            tripDirection: 1,
+        });
+        expect(
+            qb.andWhere.mock.calls.some((c) => String(c[0]).includes('EXISTS')),
+        ).toBe(false);
+        expect(qb.addSelect.mock.calls.map((c) => c[1])).toContain(
+            'operationIds',
+        );
+        expect(qb.addSelect.mock.calls.map((c) => c[1])).not.toContain(
+            'stationDepartureTime',
+        );
+    });
+
+    it('stationId あり: EXISTS で絞り、駅の時刻の列を選ぶ', async () => {
+        await query.findManyByCalendarIds({
+            calendarIds: ['c1'],
+            tripDirection: 1,
+            stationId: 's5',
+        });
+        const call = qb.andWhere.mock.calls.find((c) =>
+            String(c[0]).includes('EXISTS'),
+        );
+        expect(call?.[1]).toEqual({ stationId: 's5' });
+        const aliases = qb.addSelect.mock.calls.map((c) => c[1]);
+        for (const a of [
+            'stationArrivalDays',
+            'stationArrivalTime',
+            'stationDepartureDays',
+            'stationDepartureTime',
+        ]) {
+            expect(aliases).toContain(a);
+        }
+    });
+
     it('findManyByTripBlockId: trip_block_id だけで絞る', async () => {
         await query.findManyByTripBlockId('b1');
 
@@ -143,6 +180,9 @@ describe('toTripSummaryDto', () => {
             lastDays: 0,
             lastTime: '05:50:00',
             groupSize: 3,
+            operationIds: [],
+            stationDays: null,
+            stationTime: null,
         });
     });
 
@@ -184,5 +224,41 @@ describe('toTripSummaryDto', () => {
         expect(dto.lastStationId).toBeNull();
         expect(dto.lastDays).toBeNull();
         expect(dto.lastTime).toBeNull();
+    });
+});
+
+describe('toTripSummaryDto: 運用と駅', () => {
+    it('operationIds をそのまま返し、null は空配列', () => {
+        expect(
+            toTripSummaryDto({ ...baseRaw, operationIds: ['o1', 'o2'] })
+                .operationIds,
+        ).toEqual(['o1', 'o2']);
+        expect(
+            toTripSummaryDto({ ...baseRaw, operationIds: null }).operationIds,
+        ).toEqual([]);
+    });
+
+    it('駅の時刻は出発があれば出発、無ければ到着。列が無ければ null', () => {
+        const dep = toTripSummaryDto({
+            ...baseRaw,
+            stationArrivalDays: 0,
+            stationArrivalTime: '05:09:00',
+            stationDepartureDays: 0,
+            stationDepartureTime: '05:10:00',
+        });
+        expect(dep.stationDays).toBe(0);
+        expect(dep.stationTime).toBe('05:10:00');
+        const arr = toTripSummaryDto({
+            ...baseRaw,
+            stationArrivalDays: 1,
+            stationArrivalTime: '00:09:00',
+            stationDepartureDays: null,
+            stationDepartureTime: null,
+        });
+        expect(arr.stationDays).toBe(1);
+        expect(arr.stationTime).toBe('00:09:00');
+        const none = toTripSummaryDto(baseRaw);
+        expect(none.stationDays).toBeNull();
+        expect(none.stationTime).toBeNull();
     });
 });
