@@ -286,22 +286,24 @@ export class TripBlockV3Service {
     async findTripSummaries(params: {
         calendarId: string;
         tripDirection: number;
+        stationId?: string;
         bypassCache?: boolean;
     }): Promise<TripSummaryDto[]> {
-        const { calendarId, tripDirection, bypassCache } = params;
+        const { calendarId, tripDirection, stationId, bypassCache } = params;
         const calendarIds = await this.#expandCalendarIds(
             { calendarId },
             bypassCache,
         );
         return this.sharedCache.getOrLoad<TripSummaryDto[]>({
-            namespace: 'trip-summaries-v1',
-            key: [calendarIds.join(','), tripDirection],
+            namespace: 'trip-summaries-v2',
+            key: [calendarIds.join(','), tripDirection, stationId ?? ''],
             tags: calendarCacheTags(calendarIds),
             bypass: bypassCache,
             load: () =>
                 this.tripSummaryQuery.findManyByCalendarIds({
                     calendarIds,
                     tripDirection,
+                    stationId,
                 }),
         });
     }

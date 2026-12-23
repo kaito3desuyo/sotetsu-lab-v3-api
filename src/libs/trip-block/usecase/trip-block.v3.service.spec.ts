@@ -1353,13 +1353,29 @@ describe('TripBlockV3Service - trip summaries', () => {
             kinds: ['cancellable'],
         });
         expect(mockTripSummaryQuery.findManyByCalendarIds).toHaveBeenCalledWith(
-            { calendarIds: ['c1', 'c2'], tripDirection: 0 },
+            { calendarIds: ['c1', 'c2'], tripDirection: 0, stationId: undefined },
         );
-        const [call] = callsOf('trip-summaries-v1');
-        expect(call.key).toEqual(['c1,c2', 0]);
+        const [call] = callsOf('trip-summaries-v2');
+        expect(call.key).toEqual(['c1,c2', 0, '']);
         expect(call.tags).toEqual(calendarCacheTags(['c1', 'c2']));
         expect(call.bypass).toBe(true);
         expect(result).toBe(expected);
+    });
+
+    it('findTripSummaries は stationId をキーと query に渡す', async () => {
+        mockTripSummaryQuery.findManyByCalendarIds.mockResolvedValue([]);
+
+        await service.findTripSummaries({
+            calendarId: 'c1',
+            tripDirection: 0,
+            stationId: 's5',
+        });
+
+        expect(mockTripSummaryQuery.findManyByCalendarIds).toHaveBeenCalledWith(
+            { calendarIds: ['c1', 'c2'], tripDirection: 0, stationId: 's5' },
+        );
+        const [call] = callsOf('trip-summaries-v2');
+        expect(call.key).toEqual(['c1,c2', 0, 's5']);
     });
 
     it('findTripSummariesByTripBlockId は結果をそのまま返し、共有キャッシュに載せない', async () => {
@@ -1370,7 +1386,7 @@ describe('TripBlockV3Service - trip summaries', () => {
         expect(mockTripSummaryQuery.findManyByTripBlockId).toHaveBeenCalledWith(
             'b1',
         );
-        expect(callsOf('trip-summaries-v1')).toHaveLength(0);
+        expect(callsOf('trip-summaries-v2')).toHaveLength(0);
         expect(result).toEqual([]);
     });
 });

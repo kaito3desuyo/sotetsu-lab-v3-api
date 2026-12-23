@@ -71,6 +71,7 @@ export class TripBlockV3Controller {
         return this.tripBlockV3Service.findTripSummaries({
             calendarId: query.calendarId,
             tripDirection: query.tripDirection,
+            stationId: query.stationId,
             bypassCache: wantsFreshRead({ cacheControl, pragma }),
         });
     }

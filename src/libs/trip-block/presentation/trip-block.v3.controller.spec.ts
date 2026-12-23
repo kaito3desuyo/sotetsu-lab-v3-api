@@ -53,6 +53,7 @@ describe('TripBlockV3Controller（書き込みの役割）', () => {
     const featureFlags = { isEnabled: vi.fn() };
     const service = {
         findOneById: vi.fn(),
+        findTripSummaries: vi.fn(),
         createManyTripBlocks: vi.fn(),
         replaceOneTripBlock: vi.fn(),
         addTripToTripBlock: vi.fn(),
@@ -131,6 +132,29 @@ describe('TripBlockV3Controller（書き込みの役割）', () => {
             include: undefined,
             fields: undefined,
         });
+    });
+
+    it('GET /trip-summaries は stationId を service に渡す', async () => {
+        auth = { userId: 'editor-1', role: Role.EDITOR, sessionId: null };
+        service.findTripSummaries.mockResolvedValue([]);
+        const res = await request(app.getHttpServer()).get(
+            `/trip-summaries?calendarId=${ID}&tripDirection=0&stationId=${ID}`,
+        );
+        expect(res.status).toBe(200);
+        expect(service.findTripSummaries).toHaveBeenCalledWith({
+            calendarId: ID,
+            tripDirection: 0,
+            stationId: ID,
+            bypassCache: false,
+        });
+    });
+
+    it('GET /trip-summaries は stationId が UUID でなければ 422', async () => {
+        auth = { userId: 'editor-1', role: Role.EDITOR, sessionId: null };
+        const res = await request(app.getHttpServer()).get(
+            `/trip-summaries?calendarId=${ID}&tripDirection=0&stationId=x`,
+        );
+        expect(res.status).toBe(validationPipeOptions.errorHttpStatusCode);
     });
 
     it('editor の POST /bulk は役割で弾かれない', async () => {

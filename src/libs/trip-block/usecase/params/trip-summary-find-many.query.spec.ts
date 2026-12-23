@@ -48,4 +48,31 @@ describe('TripSummaryFindManyQuery', () => {
         const errors = await validate(query);
         expect(errors.some((e) => e.property === 'tripDirection')).toBe(true);
     });
+
+    it('stationId が無くても検証を通過する', async () => {
+        const query = plainToInstance(TripSummaryFindManyQuery, {
+            calendarId: CALENDAR_ID,
+            tripDirection: '0',
+        });
+        expect(await validate(query)).toHaveLength(0);
+    });
+
+    it('stationId が UUID なら検証を通過する', async () => {
+        const query = plainToInstance(TripSummaryFindManyQuery, {
+            calendarId: CALENDAR_ID,
+            tripDirection: '0',
+            stationId: CALENDAR_ID,
+        });
+        expect(await validate(query)).toHaveLength(0);
+    });
+
+    it('stationId が UUID でなければ検証エラーになる', async () => {
+        const query = plainToInstance(TripSummaryFindManyQuery, {
+            calendarId: CALENDAR_ID,
+            tripDirection: '0',
+            stationId: 'x',
+        });
+        const errors = await validate(query);
+        expect(errors.some((e) => e.property === 'stationId')).toBe(true);
+    });
 });
