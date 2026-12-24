@@ -18,6 +18,7 @@ import { OperationDetailsDto } from '../usecase/dtos/operation-details.dto.js';
 import { OperationGroupDto } from '../usecase/dtos/operation-group.dto.js';
 import { OperationWithTripsDto } from '../usecase/dtos/operation-with-trips.dto.js';
 import { AsSpecialQuery } from '../usecase/params/as-special.query.js';
+import { OperationTripsQuery } from '../usecase/params/operation-trips.query.js';
 import { NextOperationCandidatesQuery } from '../usecase/params/next-operation-candidates.query.js';
 import { DateQuery } from '../../calendar/usecase/params/date.query.js';
 import { OperationCalendarIdParam } from '../usecase/params/operation-calendar-id.param.js';
@@ -189,13 +190,14 @@ export class OperationV3Controller {
     @CacheControl(CACHE_CONTROL.TIMETABLE)
     async findOneWithTrips(
         @Param() param: OperationIdParam,
-        @Query() query: AsSpecialQuery,
+        @Query() query: OperationTripsQuery,
         @Query('include') include?: unknown,
         @Query('fields') fields?: unknown,
     ): Promise<OperationWithTripsDto | Record<string, unknown> | null> {
         const result = await this.operationV3Service.findOneWithTrips({
             operationId: param.id,
             asSpecial: query.asSpecial,
+            date: query.date,
             include,
             fields,
         });

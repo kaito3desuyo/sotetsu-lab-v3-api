@@ -1059,6 +1059,98 @@ describe('OperationV3Service - asSpecial（臨時ダイヤの日の運用）', (
             expect(mockOperationQuery.findOneWithTrips).not.toHaveBeenCalled();
         });
 
+        describe('date でその日の決まりを選ぶ（ADR-0032）', () => {
+            const dayOf = (specialCalendarIds: string[]) => ({
+                date: '2026-04-04',
+                regulars: [],
+                tripCalendarIds: ['P', ...specialCalendarIds],
+                specialCalendarIds,
+                operationCalendarIds: ['P', ...specialCalendarIds],
+            });
+            beforeEach(() => {
+                mockOperationQuery.findCalendarIdByOperationIds.mockResolvedValue(
+                    [
+                        {
+                            operationId: 'op1',
+                            calendarId: 'P',
+                            tripCalendarId: null,
+                        },
+                    ],
+                );
+                mockOperationQuery.findOneWithTrips.mockResolvedValue({
+                    operation: {},
+                    trips: [],
+                });
+            });
+
+            it('臨時の日は、その臨時の scope で引く（運休させた定期の列車が消え、臨時の列車が並ぶ）', async () => {
+                mockDailyTimetableReader.resolve.mockResolvedValue(
+                    dayOf(['S']),
+                );
+
+                await service.findOneWithTrips({
+                    operationId: 'op1',
+                    date: '2026-04-04',
+                });
+
+                expect(mockDailyTimetableReader.resolve).toHaveBeenCalledWith(
+                    '2026-04-04',
+                );
+                expect(
+                    mockOperationQuery.findOneWithTrips,
+                ).toHaveBeenCalledWith({
+                    operationId: 'op1',
+                    scope,
+                });
+            });
+
+            it('定期の日は、scope なし（定期の日の決まり）で引く（親の運用に載せた臨時の列車は出ない）', async () => {
+                mockDailyTimetableReader.resolve.mockResolvedValue(dayOf([]));
+
+                await service.findOneWithTrips({
+                    operationId: 'op1',
+                    date: '2026-04-05',
+                });
+
+                expect(
+                    mockOperationQuery.findOneWithTrips,
+                ).toHaveBeenCalledWith({
+                    operationId: 'op1',
+                });
+            });
+
+            it('臨時が 2 件以上当たる日は、絞らない指定で引く（scope なしにはしない）', async () => {
+                mockDailyTimetableReader.resolve.mockResolvedValue(
+                    dayOf(['S', 'T']),
+                );
+
+                await service.findOneWithTrips({
+                    operationId: 'op1',
+                    date: '2026-04-04',
+                });
+
+                expect(
+                    mockOperationQuery.findOneWithTrips,
+                ).toHaveBeenCalledWith({
+                    operationId: 'op1',
+                    scope: { unfiltered: true },
+                });
+            });
+
+            it('asSpecial と date の併用は UseCaseError（422）', async () => {
+                await expect(
+                    service.findOneWithTrips({
+                        operationId: 'op1',
+                        asSpecial: 'S',
+                        date: '2026-04-04',
+                    }),
+                ).rejects.toThrow(UseCaseError);
+                expect(
+                    mockOperationQuery.findOneWithTrips,
+                ).not.toHaveBeenCalled();
+            });
+        });
+
         it('運用が無ければ null', async () => {
             mockOperationQuery.findCalendarIdByOperationIds.mockResolvedValue(
                 [],

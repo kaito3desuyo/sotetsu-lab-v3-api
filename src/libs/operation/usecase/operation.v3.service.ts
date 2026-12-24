@@ -9,7 +9,7 @@ import {
 import { serializeSelection } from '../../../core/utils/selection/serialize-selection.js';
 import {
     type SpecialDay,
-    type SpecialDayTripScope,
+    type TripDayScope,
     resolveSpecialDay,
     specialDayOperationCalendarIds,
 } from '../../calendar/domain/special-day.js';
@@ -283,16 +283,26 @@ export class OperationV3Service {
     async findOneWithTrips(params: {
         operationId: string;
         asSpecial?: string;
+        /** その日に当たる臨時から日の決まりを選ぶ（DaySegmentFilter#resolveRule）。asSpecial とは併用できない */
+        date?: string;
         include?: unknown;
         fields?: unknown;
     }): Promise<OperationWithTripsDto | Record<string, unknown> | null> {
-        const { operationId, asSpecial, include, fields } = params;
+        const { operationId, asSpecial, date, include, fields } = params;
+        if (asSpecial && date) {
+            throw new UseCaseError('asSpecial と date は同時に指定できません', {
+                operationId,
+                specialCalendarId: asSpecial,
+                date,
+            });
+        }
         const selection = parseSelection(
             { include, fields },
             OPERATION_WITH_TRIPS_SELECTION_TREE,
         );
-        let queryParams: { operationId: string; scope?: SpecialDayTripScope } =
-            { operationId };
+        let queryParams: { operationId: string; scope?: TripDayScope } = {
+            operationId,
+        };
         if (asSpecial) {
             const source = await this.specialDayReader.load(asSpecial);
             const [row] =
@@ -315,6 +325,27 @@ export class OperationV3Service {
                     cancelledCalendarIds: source.cancelledCalendarIds,
                 },
             };
+        }
+        if (date) {
+            const daily = await this.dailyTimetableReader.resolve(date);
+            const [row] =
+                await this.operationQuery.findCalendarIdByOperationIds({
+                    operationIds: [operationId],
+                });
+            if (!row) return null;
+            // 運用のダイヤがその日に走らなければ、asSpecial の今の 422 と同じにする
+            if (!daily?.operationCalendarIds.includes(row.calendarId)) {
+                throw new UseCaseError('運用がその日の運用ではありません', {
+                    operationId,
+                    date,
+                });
+            }
+            const rule = await this.daySegmentFilter.resolveRule(daily);
+            if (rule.kind === 'special') {
+                queryParams = { operationId, scope: rule.scope };
+            } else if (rule.kind === 'unfiltered') {
+                queryParams = { operationId, scope: { unfiltered: true } };
+            }
         }
         if (!selection) {
             return this.operationQuery.findOneWithTrips(queryParams);
