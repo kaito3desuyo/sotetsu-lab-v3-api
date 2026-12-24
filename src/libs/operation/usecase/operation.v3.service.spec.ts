@@ -688,10 +688,14 @@ describe('OperationV3Service - 日付で取る', () => {
         service = await buildService();
     });
 
-    const daily = (operationCalendarIds: string[]) => ({
+    const daily = (
+        operationCalendarIds: string[],
+        specialCalendarIds: string[] = [],
+    ) => ({
         date: '2027-03-01',
         regulars: [],
         tripCalendarIds: operationCalendarIds,
+        specialCalendarIds,
         operationCalendarIds,
     });
 
@@ -1006,7 +1010,7 @@ describe('OperationV3Service - asSpecial（臨時ダイヤの日の運用）', (
             expect(result).toEqual([]);
         });
 
-        it('asSpecial なしなら今と同じ（外さない）', async () => {
+        it('calendarId だけ（asSpecial なし）なら、別の臨時の列車の区間を外し、その区間を指すつながりも返さない', async () => {
             mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue(
                 segments,
             );
@@ -1016,7 +1020,85 @@ describe('OperationV3Service - asSpecial（臨時ダイヤの日の運用）', (
             });
 
             expect(mockSpecialDayReader.load).not.toHaveBeenCalled();
-            expect(result).toHaveLength(2);
+            expect(result).toEqual([]);
+        });
+
+        describe('date', () => {
+            it('臨時が当たっていない日は、別の臨時の列車の区間を外す', async () => {
+                mockDailyTimetableReader.resolve.mockResolvedValue({
+                    date: '2027-03-01',
+                    regulars: [],
+                    tripCalendarIds: ['P'],
+                    specialCalendarIds: [],
+                    operationCalendarIds: ['P'],
+                });
+                mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue(
+                    segments,
+                );
+
+                const result = await service.findManyItineraryLinks({
+                    date: '2027-03-01',
+                });
+
+                expect(mockSpecialDayReader.load).not.toHaveBeenCalled();
+                expect(result).toEqual([]);
+            });
+
+            it('臨時 S が 1 つ当たっている日は、S の日の規則で絞る（S の列車は残り、別の臨時 T は外れる）', async () => {
+                mockDailyTimetableReader.resolve.mockResolvedValue({
+                    date: '2027-03-01',
+                    regulars: [],
+                    tripCalendarIds: ['P', 'S'],
+                    specialCalendarIds: ['S'],
+                    operationCalendarIds: ['P', 'S'],
+                });
+                mockSpecialDayReader.load.mockResolvedValue({
+                    id: 'S',
+                    kind: 'special',
+                    parentCalendarIds: ['P'],
+                    operationMode: 'append',
+                    cancelledCalendarIds: [],
+                });
+                mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue(
+                    [
+                        segment('a', '11', 'P', false, 'b', 0),
+                        segment('b', '12', 'S', true, 'c', 100),
+                        segment('c', '13', 'T', true, null, 200),
+                    ],
+                );
+
+                const result = await service.findManyItineraryLinks({
+                    date: '2027-03-01',
+                });
+
+                expect(mockSpecialDayReader.load).toHaveBeenCalledWith('S');
+                const ids = result.map(
+                    (r) =>
+                        (r as { tripOperationListId: string })
+                            .tripOperationListId,
+                );
+                expect(ids).toEqual(['a', 'b']);
+            });
+
+            it('臨時が 2 つ以上当たっている日は絞らない', async () => {
+                mockDailyTimetableReader.resolve.mockResolvedValue({
+                    date: '2027-03-01',
+                    regulars: [],
+                    tripCalendarIds: ['P', 'S', 'T'],
+                    specialCalendarIds: ['S', 'T'],
+                    operationCalendarIds: ['P', 'S', 'T'],
+                });
+                mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue(
+                    segments,
+                );
+
+                const result = await service.findManyItineraryLinks({
+                    date: '2027-03-01',
+                });
+
+                expect(mockSpecialDayReader.load).not.toHaveBeenCalled();
+                expect(result).toHaveLength(2);
+            });
         });
     });
 });

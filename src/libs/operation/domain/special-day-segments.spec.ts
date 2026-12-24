@@ -1,5 +1,8 @@
 import type { ItinerarySegment } from './itinerary-link-rule.domain.js';
-import { filterSegmentsForSpecialDay } from './special-day-segments.js';
+import {
+    filterSegmentsForRegularDay,
+    filterSegmentsForSpecialDay,
+} from './special-day-segments.js';
 
 const scope = { specialCalendarId: 'S', cancelledCalendarIds: ['C1'] };
 
@@ -62,6 +65,35 @@ describe('filterSegmentsForSpecialDay', () => {
         const bare2 = { ...seg('y', 'P', 'T') };
         delete bare2.tripCalendarSpecial;
         expect(ids(filterSegmentsForSpecialDay([bare, bare2], scope))).toEqual([
+            'x',
+            'y',
+        ]);
+    });
+});
+
+describe('filterSegmentsForRegularDay', () => {
+    it('列車のダイヤが臨時で、運用のダイヤと違う区間だけを外す', () => {
+        const segments = [
+            seg('p', 'P', 'P'),
+            seg('n', 'P', null),
+            seg('own', 'S', 'S', true),
+            seg('t', 'P', 'T', true),
+            seg('c1', 'P', 'C1'),
+        ];
+        expect(ids(filterSegmentsForRegularDay(segments))).toEqual([
+            'p',
+            'n',
+            'own',
+            'c1',
+        ]);
+    });
+
+    it('運用のダイヤ・臨時かどうかが無い区間は残す', () => {
+        const bare = { ...seg('x', 'P', 'T', true) };
+        delete bare.operationCalendarId;
+        const bare2 = { ...seg('y', 'P', 'T') };
+        delete bare2.tripCalendarSpecial;
+        expect(ids(filterSegmentsForRegularDay([bare, bare2]))).toEqual([
             'x',
             'y',
         ]);

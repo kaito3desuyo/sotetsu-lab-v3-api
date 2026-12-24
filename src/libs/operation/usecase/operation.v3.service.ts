@@ -15,7 +15,10 @@ import {
 } from '../../calendar/domain/special-day.js';
 import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { SpecialDayReader } from '../../calendar/usecase/special-day.reader.js';
-import { filterSegmentsForSpecialDay } from '../domain/special-day-segments.js';
+import {
+    filterSegmentsForRegularDay,
+    filterSegmentsForSpecialDay,
+} from '../domain/special-day-segments.js';
 import { buildOperationCurrentPosition } from './read-models/operation-current-position.read-model.js';
 import { VehicleItineraryReadModel } from './read-models/vehicle-itinerary.read-model.js';
 import { ItinerarySegmentReader } from './itinerary-segment.reader.js';
@@ -295,6 +298,7 @@ export class OperationV3Service {
     /**
      * calendarId か date（その日の運用のカレンダー）のどちらかで区間を読む。
      * asSpecial があれば、S の日の運用のダイヤの区間を読み、S の日の規則で絞る。
+     * asSpecial が無ければ、定期の日として別の臨時の列車の区間を外す。date は、その日に当たる臨時が 1 つならその臨時の日の規則、無ければ定期の日の規則で絞る。
      */
     private async loadItinerarySegments(params: {
         calendarId?: string;
@@ -312,9 +316,12 @@ export class OperationV3Service {
             return filterSegmentsForSpecialDay(segments, tripScope);
         }
         if (calendarId !== undefined) {
-            return this.itinerarySegmentReader.findManyByCalendarId({
-                calendarId,
-            });
+            // 運用表の取得（scope なし）と同じく、別の臨時の列車の区間は外す
+            return filterSegmentsForRegularDay(
+                await this.itinerarySegmentReader.findManyByCalendarId({
+                    calendarId,
+                }),
+            );
         }
         // 入口の検めで calendarId か date のどちらかは必ずある。届いたらデータの不整合として扱う
         if (date === undefined) {
@@ -322,8 +329,20 @@ export class OperationV3Service {
         }
         const daily = await this.dailyTimetableReader.resolve(date);
         if (!daily || daily.operationCalendarIds.length === 0) return [];
-        return this.itinerarySegmentReader.findManyByCalendarIds({
-            calendarIds: daily.operationCalendarIds,
+        const segments =
+            await this.itinerarySegmentReader.findManyByCalendarIds({
+                calendarIds: daily.operationCalendarIds,
+            });
+        const { specialCalendarIds } = daily;
+        if (specialCalendarIds.length === 0) {
+            return filterSegmentsForRegularDay(segments);
+        }
+        // 臨時が 2 つ以上当たる日は、運用表の取得（findManyActive）と同じく絞らない
+        if (specialCalendarIds.length > 1) return segments;
+        const source = await this.specialDayReader.load(specialCalendarIds[0]);
+        return filterSegmentsForSpecialDay(segments, {
+            specialCalendarId: source.id,
+            cancelledCalendarIds: source.cancelledCalendarIds,
         });
     }
 

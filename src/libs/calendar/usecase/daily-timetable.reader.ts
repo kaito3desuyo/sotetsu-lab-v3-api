@@ -9,6 +9,8 @@ export type DailyTimetable = {
     regulars: ActiveCalendarDto[];
     /** 列車を取るカレンダー（その日に有効なもの全部）。昇順 */
     tripCalendarIds: string[];
+    /** その日に有効な臨時ダイヤ（kind が special）。昇順 */
+    specialCalendarIds: string[];
     /** 運用を取るカレンダー。昇順 */
     operationCalendarIds: string[];
 };
@@ -35,6 +37,11 @@ export class DailyTimetableReader {
             date,
             regulars,
             tripCalendarIds: [...new Set(active.map((c) => c.id))].sort(),
+            specialCalendarIds: [
+                ...new Set(
+                    active.filter((c) => c.kind === 'special').map((c) => c.id),
+                ),
+            ].sort(),
             operationCalendarIds: resolveDailyOperationCalendarIds(active),
         };
     }
