@@ -7,6 +7,11 @@ import { OperationModel } from '../models/operation.model.js';
 import { parseSelection } from '../../../../core/utils/selection/parse-selection.js';
 import { OPERATION_WITH_TRIPS_SELECTION_TREE } from '../../usecase/operation-with-trips-selection.js';
 import { OPERATIONS_BY_PERIOD_SELECTION_TREE } from '../../usecase/operations-by-period-selection.js';
+import {
+    CASE_CALENDARS,
+    TRIP_CASES,
+    type TripCase,
+} from '../../domain/special-day-trip-cases.fixture-spec.js';
 import { OperationQuery } from './operation.query.js';
 
 dayjs.extend(customParseFormat);
@@ -869,5 +874,106 @@ describe('OperationQuery - 運用の列車一覧からほかの臨時ダイヤ�
             );
             expect(qb.getMany).not.toHaveBeenCalled();
         });
+    });
+});
+
+/**
+ * 一覧の SQL が、区間の絞り込み（filterSegmentsForDay）と同じ例で同じ答えになることの確かめ。
+ * SQL は実行できないので、組み立てた SQL の断片を読み、その意味を例に当てて評価する。
+ * 断片が変わると expected の文字列で落ち、意味が変わると例で落ちる。DB 越しの確認は test/operation-trips.e2e-spec.ts。
+ */
+describe('OperationQuery - 区間の絞り込みと同じ例', () => {
+    async function build(scope: TripCase['scope']) {
+        const sub: any = {};
+        for (const m of ['select', 'from', 'innerJoin', 'where', 'andWhere']) {
+            sub[m] = vi.fn().mockReturnValue(sub);
+        }
+        sub.getQuery = vi
+            .fn()
+            .mockReturnValueOnce('(OTHER)')
+            .mockReturnValueOnce('(CANCELLED)');
+        const qb: any = {};
+        for (const m of [
+            'select',
+            'leftJoinAndSelect',
+            'where',
+            'orderBy',
+            'addOrderBy',
+        ]) {
+            qb[m] = vi.fn().mockReturnValue(qb);
+        }
+        qb.setParameter = vi.fn().mockReturnValue(qb);
+        qb.subQuery = vi.fn().mockReturnValue(sub);
+        qb.getMany = vi.fn().mockResolvedValue([]);
+        mockCreateQueryBuilder.mockReturnValue(qb);
+        await (
+            await buildQuery()
+        ).findManyWithTrips({
+            calendarIds: ['P'],
+            ...(scope ? { scope } : {}),
+        });
+        const join = qb.leftJoinAndSelect.mock.calls.find(
+            (c: unknown[]) => c[0] === 'operation.tripOperationLists',
+        );
+        return {
+            condition: join[2] as string,
+            wheres: sub.andWhere.mock.calls.map((c: unknown[]) => c[0]),
+            params: new Map<string, unknown>(
+                qb.setParameter.mock.calls.map((c: unknown[]) => [
+                    c[0] as string,
+                    c[1],
+                ]),
+            ),
+        };
+    }
+
+    /** 組み立てた SQL の断片の意味を、列車 1 本に当てる（true なら一覧に残る） */
+    function keptBySql(
+        sql: Awaited<ReturnType<typeof build>>,
+        c: TripCase,
+    ): boolean {
+        const tripCal = c.tripCalendarId;
+        // otherSub: 臨時の設定を持つ列車のダイヤで、運用のダイヤと違う（scope があれば S とも違う）行
+        let other =
+            tripCal !== null &&
+            (CASE_CALENDARS.special as readonly string[]).includes(tripCal) &&
+            sql.wheres.includes(
+                'otherTrip.calendarId <> operation.calendarId',
+            ) &&
+            tripCal !== c.operationCalendarId;
+        if (
+            sql.wheres.includes('otherTrip.calendarId <> :specialDaySpecialId')
+        ) {
+            other = other && tripCal !== sql.params.get('specialDaySpecialId');
+        }
+        let kept = !other;
+        // 運休日つき: 運用のダイヤが S でなく、列車のダイヤが S の運休させるダイヤ
+        if (
+            sql.condition.includes(
+                'operation.calendarId <> :specialDaySpecialId AND EXISTS (CANCELLED)',
+            )
+        ) {
+            const cancelled =
+                tripCal !== null &&
+                (sql.params.get('specialDayCancelledIds') as string[]).includes(
+                    tripCal,
+                ) &&
+                c.operationCalendarId !== sql.params.get('specialDaySpecialId');
+            kept = kept && !cancelled;
+        }
+        return kept;
+    }
+
+    it('断片の形（定期の日）', async () => {
+        const sql = await build(null);
+        expect(sql.condition).toBe('NOT EXISTS (OTHER)');
+        expect(sql.wheres).toEqual([
+            'otherTrip.calendarId <> operation.calendarId',
+        ]);
+    });
+
+    it.each(TRIP_CASES)('$name', async (c) => {
+        const sql = await build(c.scope);
+        expect(keptBySql(sql, c)).toBe(c.kept);
     });
 });

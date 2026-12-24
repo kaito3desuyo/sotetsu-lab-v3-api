@@ -6,6 +6,7 @@ import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { FormationQuery } from '../../formation/infrastructure/queries/formation.query.js';
+import { DaySegmentFilter } from '../../operation/usecase/day-segment.filter.js';
 import { ItinerarySegmentReader } from '../../operation/usecase/itinerary-segment.reader.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
 import { DataSource, EntityManager } from 'typeorm';
@@ -63,6 +64,7 @@ export class OperationSightingV3Service {
         private readonly dailyTimetableReader: DailyTimetableReader,
         private readonly operationQuery: OperationQuery,
         private readonly itinerarySegmentReader: ItinerarySegmentReader,
+        private readonly daySegmentFilter: DaySegmentFilter,
         private readonly formationQuery: FormationQuery,
         private readonly operationSightingAuthorCommand: OperationSightingAuthorCommand,
         private readonly socketSignal: SocketSignal,
@@ -601,10 +603,12 @@ export class OperationSightingV3Service {
 
         // 乗り移りで始まる運用は、前の運用の列車が着くまで投稿できない。
         // 始発の 30 分前の判定も当てたまま、遅いほうの時刻から投稿できる（着いてから始発まで間が長い運用で、今より早く投稿できるようにはしない）
-        const segments =
+        const segments = await this.daySegmentFilter.apply(
             await this.itinerarySegmentReader.findManyByCalendarIds({
                 calendarIds: daily.operationCalendarIds,
-            });
+            }),
+            daily,
+        );
         const transferStart = TransferStart.find(segments, operation.id);
         if (transferStart) {
             const arrivalTime = dayjs

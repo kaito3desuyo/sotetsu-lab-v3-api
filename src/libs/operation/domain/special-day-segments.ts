@@ -55,3 +55,16 @@ export function filterSegmentsForRegularDay(
         );
     });
 }
+
+/**
+ * 区間を読む口は、ほかの臨時の列車を外すとき必ずこの入口を通す（ADR-0032）。
+ * 臨時の日なら scope（resolveSpecialDay の tripScope）、定期の日なら null。
+ */
+export function filterSegmentsForDay(
+    segments: readonly ItinerarySegment[],
+    scope: SpecialDayTripScope | null,
+): ItinerarySegment[] {
+    return scope === null
+        ? filterSegmentsForRegularDay(segments)
+        : filterSegmentsForSpecialDay(segments, scope);
+}

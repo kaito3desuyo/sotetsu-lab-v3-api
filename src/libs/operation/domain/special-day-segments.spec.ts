@@ -1,5 +1,10 @@
+import {
+    CASE_CALENDARS,
+    TRIP_CASES,
+} from './special-day-trip-cases.fixture-spec.js';
 import type { ItinerarySegment } from './itinerary-link-rule.domain.js';
 import {
+    filterSegmentsForDay,
     filterSegmentsForRegularDay,
     filterSegmentsForSpecialDay,
 } from './special-day-segments.js';
@@ -97,5 +102,30 @@ describe('filterSegmentsForRegularDay', () => {
             'x',
             'y',
         ]);
+    });
+});
+
+describe('filterSegmentsForDay', () => {
+    it('scope が null なら定期の日、あれば臨時の日の決まりで絞る', () => {
+        const segments = [seg('s', 'P', 'S', true), seg('c1', 'P', 'C1')];
+        expect(ids(filterSegmentsForDay(segments, null))).toEqual(['c1']);
+        expect(ids(filterSegmentsForDay(segments, scope))).toEqual(['s']);
+    });
+
+    describe('一覧の SQL と共通の例', () => {
+        it.each(TRIP_CASES)('$name', (c) => {
+            const segment = seg(
+                'x',
+                c.operationCalendarId,
+                c.tripCalendarId,
+                c.tripCalendarId !== null &&
+                    (CASE_CALENDARS.special as readonly string[]).includes(
+                        c.tripCalendarId,
+                    ),
+            );
+            expect(filterSegmentsForDay([segment], c.scope).length === 1).toBe(
+                c.kept,
+            );
+        });
     });
 });

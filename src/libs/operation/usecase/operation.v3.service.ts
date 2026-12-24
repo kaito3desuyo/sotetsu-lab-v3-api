@@ -15,10 +15,8 @@ import {
 } from '../../calendar/domain/special-day.js';
 import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { SpecialDayReader } from '../../calendar/usecase/special-day.reader.js';
-import {
-    filterSegmentsForRegularDay,
-    filterSegmentsForSpecialDay,
-} from '../domain/special-day-segments.js';
+import { filterSegmentsForDay } from '../domain/special-day-segments.js';
+import { DaySegmentFilter } from './day-segment.filter.js';
 import { buildOperationCurrentPosition } from './read-models/operation-current-position.read-model.js';
 import { VehicleItineraryReadModel } from './read-models/vehicle-itinerary.read-model.js';
 import { ItinerarySegmentReader } from './itinerary-segment.reader.js';
@@ -53,6 +51,7 @@ export class OperationV3Service {
         private readonly operationCurrentPositionReader: OperationCurrentPositionReader,
         private readonly dailyTimetableReader: DailyTimetableReader,
         private readonly specialDayReader: SpecialDayReader,
+        private readonly daySegmentFilter: DaySegmentFilter,
     ) {}
 
     findAllGroups(): OperationGroupDto[] {
@@ -313,14 +312,15 @@ export class OperationV3Service {
                 await this.itinerarySegmentReader.findManyByCalendarIds({
                     calendarIds: operationCalendarIds,
                 });
-            return filterSegmentsForSpecialDay(segments, tripScope);
+            return filterSegmentsForDay(segments, tripScope);
         }
         if (calendarId !== undefined) {
             // 運用表の取得（scope なし）と同じく、別の臨時の列車の区間は外す
-            return filterSegmentsForRegularDay(
+            return filterSegmentsForDay(
                 await this.itinerarySegmentReader.findManyByCalendarId({
                     calendarId,
                 }),
+                null,
             );
         }
         // 入口の検めで calendarId か date のどちらかは必ずある。届いたらデータの不整合として扱う
@@ -329,21 +329,12 @@ export class OperationV3Service {
         }
         const daily = await this.dailyTimetableReader.resolve(date);
         if (!daily || daily.operationCalendarIds.length === 0) return [];
-        const segments =
+        return this.daySegmentFilter.apply(
             await this.itinerarySegmentReader.findManyByCalendarIds({
                 calendarIds: daily.operationCalendarIds,
-            });
-        const { specialCalendarIds } = daily;
-        if (specialCalendarIds.length === 0) {
-            return filterSegmentsForRegularDay(segments);
-        }
-        // 臨時が 2 つ以上当たる日は、運用表の取得（findManyActive）と同じく絞らない
-        if (specialCalendarIds.length > 1) return segments;
-        const source = await this.specialDayReader.load(specialCalendarIds[0]);
-        return filterSegmentsForSpecialDay(segments, {
-            specialCalendarId: source.id,
-            cancelledCalendarIds: source.cancelledCalendarIds,
-        });
+            }),
+            daily,
+        );
     }
 
     /**
@@ -363,10 +354,14 @@ export class OperationV3Service {
 
         if (!stationId) return [];
 
+        // 引数は calendarId だけで、編集中の列車が分からない。定期の日の決まりで、ほかの臨時の列車を候補・「つながり済み」から外す
         const result = buildNextSegmentCandidates(
-            await this.itinerarySegmentReader.findManyByCalendarId({
-                calendarId,
-            }),
+            filterSegmentsForDay(
+                await this.itinerarySegmentReader.findManyByCalendarId({
+                    calendarId,
+                }),
+                null,
+            ),
             { stationId, afterSeconds },
         );
 

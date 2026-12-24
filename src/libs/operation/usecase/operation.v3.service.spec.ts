@@ -11,6 +11,7 @@ import { OperationCurrentPositionReader } from './operation-current-position.rea
 import { OperationQuery } from '../infrastructure/queries/operation.query.js';
 import { OperationDetailsDto } from './dtos/operation-details.dto.js';
 import { OperationWithTripsDto } from './dtos/operation-with-trips.dto.js';
+import { DaySegmentFilter } from './day-segment.filter.js';
 import { OperationV3Service } from './operation.v3.service.js';
 
 type AnyMock = MockedFunction<(...args: any[]) => any>;
@@ -64,6 +65,7 @@ async function buildService(): Promise<OperationV3Service> {
                 useValue: mockDailyTimetableReader,
             },
             { provide: SpecialDayReader, useValue: mockSpecialDayReader },
+            DaySegmentFilter,
         ],
     }).compile();
 
@@ -1100,5 +1102,39 @@ describe('OperationV3Service - asSpecial（臨時ダイヤの日の運用）', (
                 expect(result).toHaveLength(2);
             });
         });
+    });
+});
+
+describe('OperationV3Service - 次の運用の候補', () => {
+    it('定期の日の決まりで、ほかの臨時の列車の区間を候補に出さない', async () => {
+        vi.clearAllMocks();
+        const service = await buildService();
+        const seg = (id: string, tripCalendarId: string, special: boolean) => ({
+            id,
+            tripId: `t-${id}`,
+            tripBlockId: `b-${id}`,
+            operationId: 'o',
+            operationNumber: '11',
+            startStationId: 'st',
+            endStationId: 'en',
+            startSeconds: 100,
+            endSeconds: 200,
+            nextTripOperationListId: null,
+            operationCalendarId: 'P',
+            tripCalendarId,
+            tripCalendarSpecial: special,
+        });
+        mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue([
+            seg('p', 'P', false),
+            seg('t', 'T', true),
+        ]);
+
+        const result = (await service.findManyNextSegmentCandidates({
+            calendarId: 'P',
+            stationId: 'st',
+            afterSeconds: 0,
+        })) as { tripOperationListId: string }[];
+
+        expect(result.map((r) => r.tripOperationListId)).toEqual(['p']);
     });
 });

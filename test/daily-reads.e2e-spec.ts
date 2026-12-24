@@ -26,6 +26,7 @@ import { OperationQuery } from '../src/libs/operation/infrastructure/queries/ope
 import { ItinerarySegmentQuery } from '../src/libs/operation/infrastructure/queries/itinerary-segment.query.js';
 import { ItinerarySegmentReader } from '../src/libs/operation/usecase/itinerary-segment.reader.js';
 import { OperationCurrentPositionReader } from '../src/libs/operation/usecase/operation-current-position.reader.js';
+import { DaySegmentFilter } from '../src/libs/operation/usecase/day-segment.filter.js';
 import { OperationV3Service } from '../src/libs/operation/usecase/operation.v3.service.js';
 import { OperationCommand } from '../src/libs/operation/infrastructure/commands/operation.command.js';
 import { TripCalendarCommand } from '../src/libs/trip/infrastructure/commands/trip-calendar.command.js';
@@ -229,6 +230,7 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
                 unused<OperationCurrentPositionReader>(),
                 reader,
                 unused<SpecialDayReader>(),
+                unused<DaySegmentFilter>(),
             );
             const active = (await operationService.findManyActive({
                 date: day,

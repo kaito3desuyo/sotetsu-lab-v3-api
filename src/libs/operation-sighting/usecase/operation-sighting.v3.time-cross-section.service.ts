@@ -13,6 +13,7 @@ import {
 } from '../../calendar/usecase/daily-timetable.reader.js';
 import { FormationQuery } from '../../formation/infrastructure/queries/formation.query.js';
 import { VehicleItineraryReadModel } from '../../operation/usecase/read-models/vehicle-itinerary.read-model.js';
+import { DaySegmentFilter } from '../../operation/usecase/day-segment.filter.js';
 import { ItinerarySegmentReader } from '../../operation/usecase/itinerary-segment.reader.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
 import {
@@ -52,7 +53,8 @@ interface TimeCrossSectionSource {
     operationsOf(
         calendarIds: string[],
     ): ReturnType<OperationQuery['findManyByCalendarIds']>;
-    itineraries(calendarIds: string[]): Promise<VehicleItineraryReadModel>;
+    /** その日の運用の区間から作る行程（ほかの臨時の列車の区間は外す） */
+    itineraries(daily: DailyTimetable): Promise<VehicleItineraryReadModel>;
     /** その鉄道日の 4 時から検索時刻までの有効な目撃 */
     todaySightings(): Promise<OperationSightingDetailsDto[]>;
 }
@@ -66,6 +68,7 @@ export class OperationSightingV3TimeCrossSectionService {
         private readonly operationQuery: OperationQuery,
         private readonly formationQuery: FormationQuery,
         private readonly itinerarySegmentReader: ItinerarySegmentReader,
+        private readonly daySegmentFilter: DaySegmentFilter,
     ) {}
 
     /**
@@ -306,7 +309,7 @@ export class OperationSightingV3TimeCrossSectionService {
 
         if (daily) {
             const [itineraries, sightings] = await Promise.all([
-                source.itineraries(daily.operationCalendarIds),
+                source.itineraries(daily),
                 source.todaySightings(),
             ]);
             const carried = SightingCarryOver.create(
@@ -455,7 +458,7 @@ export class OperationSightingV3TimeCrossSectionService {
 
         if (daily) {
             const [itineraries, sightings] = await Promise.all([
-                source.itineraries(daily.operationCalendarIds),
+                source.itineraries(daily),
                 source.todaySightings(),
             ]);
             const carried = SightingCarryOver.create(
@@ -651,12 +654,15 @@ export class OperationSightingV3TimeCrossSectionService {
                 }),
             operationsOf: (calendarIds) =>
                 this.operationQuery.findManyByCalendarIds({ calendarIds }),
-            itineraries: (calendarIds) =>
-                this.itinerarySegmentReader
-                    .findManyByCalendarIds({ calendarIds })
-                    .then((segments) =>
-                        VehicleItineraryReadModel.create(segments),
+            itineraries: async (daily) =>
+                VehicleItineraryReadModel.create(
+                    await this.daySegmentFilter.apply(
+                        await this.itinerarySegmentReader.findManyByCalendarIds(
+                            { calendarIds: daily.operationCalendarIds },
+                        ),
+                        daily,
                     ),
+                ),
             todaySightings: () =>
                 this.operationSightingQuery.findManyBySightingTimeRange({
                     start: getBaseDate(searchTimeInstance).hour(4),
@@ -798,9 +804,11 @@ export class OperationSightingV3TimeCrossSectionService {
                 memo(operations, [...calendarIds].sort().join(','), () =>
                     direct.operationsOf(calendarIds),
                 ),
-            itineraries: (calendarIds) =>
-                memo(itineraryCache, [...calendarIds].sort().join(','), () =>
-                    direct.itineraries(calendarIds),
+            itineraries: (daily) =>
+                memo(
+                    itineraryCache,
+                    [...daily.operationCalendarIds].sort().join(','),
+                    () => direct.itineraries(daily),
                 ),
             todaySightings: () =>
                 memo(todayCache, '', () => direct.todaySightings()),
