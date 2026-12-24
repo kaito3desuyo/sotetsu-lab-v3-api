@@ -285,7 +285,8 @@ export class TripBlockV3Service {
     /** 列車の一覧（始発と終着だけ）。定期を渡すと、その子の運休日つきも束ねる */
     async findTripSummaries(params: {
         calendarId: string;
-        tripDirection: number;
+        /** 省くと上り・下りの両方 */
+        tripDirection?: number;
         stationId?: string;
         bypassCache?: boolean;
     }): Promise<TripSummaryDto[]> {
@@ -296,7 +297,7 @@ export class TripBlockV3Service {
         );
         return this.sharedCache.getOrLoad<TripSummaryDto[]>({
             namespace: 'trip-summaries-v2',
-            key: [calendarIds.join(','), tripDirection, stationId ?? ''],
+            key: [calendarIds.join(','), tripDirection ?? '', stationId ?? ''],
             tags: calendarCacheTags(calendarIds),
             bypass: bypassCache,
             load: () =>

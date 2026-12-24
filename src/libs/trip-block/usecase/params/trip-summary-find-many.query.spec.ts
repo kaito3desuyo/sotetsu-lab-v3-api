@@ -32,12 +32,12 @@ describe('TripSummaryFindManyQuery', () => {
         expect(errors.some((e) => e.property === 'calendarId')).toBe(true);
     });
 
-    it('tripDirection が無ければ検証エラーになる', async () => {
+    it('tripDirection を省くと検証を通過し、undefined のまま（両方向）', async () => {
         const query = plainToInstance(TripSummaryFindManyQuery, {
             calendarId: CALENDAR_ID,
         });
-        const errors = await validate(query);
-        expect(errors.some((e) => e.property === 'tripDirection')).toBe(true);
+        expect(await validate(query)).toHaveLength(0);
+        expect(query.tripDirection).toBeUndefined();
     });
 
     it('tripDirection が 0・1 以外なら検証エラーになる', async () => {

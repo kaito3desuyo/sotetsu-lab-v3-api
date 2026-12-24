@@ -98,15 +98,20 @@ export class TripSummaryQuery {
 
     async findManyByCalendarIds(params: {
         calendarIds: string[];
-        tripDirection: number;
+        /** 省くと向きで絞らず、上り・下りの両方を返す */
+        tripDirection?: number;
         stationId?: string;
     }): Promise<TripSummaryDto[]> {
         const { calendarIds, tripDirection, stationId } = params;
-        const qb = this.#baseQuery()
-            .where('trip.calendar_id IN (:...calendarIds)', { calendarIds })
-            .andWhere('trip.trip_direction = :tripDirection', {
+        const qb = this.#baseQuery().where(
+            'trip.calendar_id IN (:...calendarIds)',
+            { calendarIds },
+        );
+        if (tripDirection !== undefined) {
+            qb.andWhere('trip.trip_direction = :tripDirection', {
                 tripDirection,
             });
+        }
         if (stationId) {
             qb.addSelect(
                 stationTimeSubQuery('arrival_days'),

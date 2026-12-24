@@ -92,6 +92,22 @@ describe('TripSummaryQuery', () => {
         expect(result[0].tripId).toBe('t1');
     });
 
+    it('findManyByCalendarIds: tripDirection を省くと向きで絞らず、並びは同じ', async () => {
+        await query.findManyByCalendarIds({ calendarIds: ['c1'] });
+
+        expect(qb.where).toHaveBeenCalledWith(
+            'trip.calendar_id IN (:...calendarIds)',
+            { calendarIds: ['c1'] },
+        );
+        expect(qb.andWhere).not.toHaveBeenCalled();
+        expect(qb.orderBy).toHaveBeenCalledWith(
+            '"firstDays"',
+            'ASC',
+            'NULLS LAST',
+        );
+        expect(qb.addOrderBy).toHaveBeenCalledWith('trip.trip_number', 'ASC');
+    });
+
     it('並べ替えのキーは DTO と同じ規則（出発時刻があれば出発の日数・時刻、無ければ到着）', async () => {
         await query.findManyByCalendarIds({
             calendarIds: ['c1'],
