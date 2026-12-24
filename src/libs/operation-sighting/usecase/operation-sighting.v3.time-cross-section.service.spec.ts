@@ -63,7 +63,6 @@ const mockFormationQuery = {
 };
 const mockOperationQuery = {
     findOneByCalendarIdAndOperationNumber: vi.fn() as AnyMock,
-    findOneFirstDepartureTimeByOperationIdAndDate: vi.fn() as AnyMock,
     findManyByCalendarIds: vi.fn() as AnyMock,
 };
 

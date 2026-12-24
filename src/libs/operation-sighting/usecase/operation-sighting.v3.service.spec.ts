@@ -17,6 +17,7 @@ import { OperationSightingLatestCacheQuery } from '../infrastructure/queries/ope
 import { OperationSightingQuery } from '../infrastructure/queries/operation-sighting.query.js';
 import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { FormationQuery } from '../../formation/infrastructure/queries/formation.query.js';
+import type { SpecialDayReader } from '../../calendar/usecase/special-day.reader.js';
 import { DaySegmentFilter } from '../../operation/usecase/day-segment.filter.js';
 import { ItinerarySegmentReader } from '../../operation/usecase/itinerary-segment.reader.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
@@ -83,7 +84,7 @@ const mockOperationSightingQuery = {
 };
 /** 絞りは day-segment.filter.spec で確かめる。ここでは通すだけ */
 const mockDaySegmentFilter = {
-    apply: vi.fn(async (segments: unknown[]) => segments),
+    apply: vi.fn(async (segments: unknown[], _daily?: unknown) => segments),
 };
 
 const mockItinerarySegmentReader = {
@@ -108,7 +109,6 @@ const mockFormationQuery = {
 };
 const mockOperationQuery = {
     findManyByCalendarIdsAndOperationNumber: vi.fn() as AnyMock,
-    findOneFirstDepartureTimeByOperationIdAndDate: vi.fn() as AnyMock,
     findManyByCalendarIds: vi.fn() as AnyMock,
 };
 
@@ -387,9 +387,6 @@ describe('OperationSightingV3Service - 編成ごとの lock', () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [opOf('op-100', '100')],
         );
-        mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
-            null,
-        );
         mockDataSource.transaction.mockImplementation(async (fn: any) => {
             order.push('tx-start');
             const r = await fn(mockManager);
@@ -570,25 +567,19 @@ describe('OperationSightingV3Service - post', () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [opOf('op-100', '100')],
         );
-        mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
-            null,
-        );
 
         const result = await service.post({ ...baseParams, userId: 'user-1' });
 
         expect(result.operationSightingId).toBe('new-sighting-uuid');
         expect(mockSave).toHaveBeenCalled();
         expect(
-            mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate,
+            mockItinerarySegmentReader.findManyByCalendarIds,
         ).not.toHaveBeenCalled();
     });
 
     it('休車（100番）は早朝の時刻でも投稿できる', async () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [opOf('op-100', '100')],
-        );
-        mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
-            null,
         );
 
         const result = await service.post({
@@ -604,9 +595,6 @@ describe('OperationSightingV3Service - post', () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [opOf('op-11', '11')],
         );
-        mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
-            null,
-        );
 
         await expect(
             service.post({
@@ -621,9 +609,21 @@ describe('OperationSightingV3Service - post', () => {
         mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
             [opOf('op-11', '11')],
         );
-        mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
-            dayjs('2026-05-01T10:00:00+09:00'),
-        );
+
+        mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([
+            {
+                id: 'a',
+                tripId: 't',
+                tripBlockId: 'b',
+                operationId: 'op-11',
+                operationNumber: '11',
+                startStationId: 'X',
+                endStationId: 'Y',
+                startSeconds: 10 * 3600,
+                endSeconds: 11 * 3600,
+                nextTripOperationListId: null,
+            },
+        ]);
 
         await expect(
             service.post({
@@ -665,9 +665,6 @@ describe('OperationSightingV3Service - post', () => {
         beforeEach(() => {
             mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
                 [opOf('op-12K', '12K')],
-            );
-            mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
-                dayjs('2026-05-01T08:30:00+09:00'),
             );
             mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue(
                 transferSegments,
@@ -715,9 +712,6 @@ describe('OperationSightingV3Service - post', () => {
 
         it('着いてから始発まで間が長い運用は、始発の 30 分前の判定が勝つ（今より早く投稿できるようにはしない）', async () => {
             // 16K が 11:27 に着き、15K の始発は 16:51（本番の平日ダイヤにある形）
-            mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
-                dayjs('2026-05-01T16:51:00+09:00'),
-            );
             mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([
                 seg('a', '11K', {
                     startSeconds: 10 * 3600,
@@ -831,6 +825,100 @@ describe('OperationSightingV3Service - post', () => {
         });
     });
 
+    describe('始発の時刻は、その日の臨時の決まりで絞った列車から決める（ADR-0032）', () => {
+        const seg = (
+            id: string,
+            tripCalendarId: string,
+            tripCalendarSpecial: boolean,
+            startSeconds: number,
+        ) => ({
+            id,
+            tripId: `trip-${id}`,
+            tripBlockId: `block-${id}`,
+            operationId: 'op-54',
+            operationNumber: '54',
+            startStationId: 'X',
+            endStationId: 'Y',
+            startSeconds,
+            endSeconds: startSeconds + 3600,
+            nextTripOperationListId: null,
+            operationCalendarId: 'P',
+            tripCalendarId,
+            tripCalendarSpecial,
+        });
+        const dayOf = (specialCalendarIds: string[]) => ({
+            date: '2026-05-01',
+            regulars: [{ id: 'P', startDate: '2026-01-01', kind: 'regular' }],
+            tripCalendarIds: ['P', ...specialCalendarIds],
+            specialCalendarIds,
+            operationCalendarIds: ['P'],
+        });
+        const load = vi.fn();
+
+        beforeEach(() => {
+            const real = new DaySegmentFilter({
+                load,
+            } as unknown as SpecialDayReader);
+            mockDaySegmentFilter.apply.mockImplementation(
+                (segments: any[], daily: any) => real.apply(segments, daily),
+            );
+            load.mockResolvedValue({
+                id: 'S',
+                kind: 'special',
+                parentCalendarIds: ['P'],
+                operationMode: 'append',
+                cancelledCalendarIds: ['C'],
+            });
+            mockOperationQuery.findManyByCalendarIdsAndOperationNumber.mockResolvedValue(
+                [opOf('op-54', '54', 'P')],
+            );
+        });
+        afterEach(() => {
+            mockDaySegmentFilter.apply.mockImplementation(
+                async (segments: unknown[]) => segments,
+            );
+        });
+
+        it('臨時の日は、運休させた定期の列車の始発が早くても、臨時の列車の始発（5:00）から数える', async () => {
+            mockDaily.resolve.mockResolvedValue(dayOf(['S']));
+            // 旧: SQL が全列車の最小（4:30）を返していた
+            mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([
+                seg('cancelled', 'C', false, 4 * 3600 + 30 * 60),
+                seg('special', 'S', true, 5 * 3600),
+            ]);
+
+            const error = await service
+                .post({
+                    ...baseParams,
+                    userId: 'user-1',
+                    operationNumber: '54',
+                    sightingTime: '2026-05-01T04:20:00+09:00',
+                })
+                .catch((e) => e);
+            expect(error.context.reason).toBe('too_early_post');
+            expect(error.context.earliestPostTime).toBe('2026-05-01 04:30');
+        });
+
+        it('定期の日は、親の運用に載せた臨時の列車の始発が早くても、定期の列車の始発（5:00）から数える', async () => {
+            mockDaily.resolve.mockResolvedValue(dayOf([]));
+            mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([
+                seg('special', 'S', true, 4 * 3600 + 30 * 60),
+                seg('regular', 'P', false, 5 * 3600),
+            ]);
+
+            const error = await service
+                .post({
+                    ...baseParams,
+                    userId: 'user-1',
+                    operationNumber: '54',
+                    sightingTime: '2026-05-01T04:20:00+09:00',
+                })
+                .catch((e) => e);
+            expect(error.context.reason).toBe('too_early_post');
+            expect(error.context.earliestPostTime).toBe('2026-05-01 04:30');
+        });
+    });
+
     describe('その日のダイヤ全部から運用を引く', () => {
         const special = {
             date: '2026-05-01',
@@ -852,9 +940,20 @@ describe('OperationSightingV3Service - post', () => {
                     },
                 ],
             );
-            mockOperationQuery.findOneFirstDepartureTimeByOperationIdAndDate.mockResolvedValue(
-                dayjs.tz('2026-05-01 09:00', 'Asia/Tokyo'),
-            );
+            mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([
+                {
+                    id: 'a',
+                    tripId: 't',
+                    tripBlockId: 'b',
+                    operationId: 'op-91K',
+                    operationNumber: '91K',
+                    startStationId: 'X',
+                    endStationId: 'Y',
+                    startSeconds: 9 * 3600,
+                    endSeconds: 10 * 3600,
+                    nextTripOperationListId: null,
+                },
+            ]);
 
             await service.post({
                 ...baseParams,

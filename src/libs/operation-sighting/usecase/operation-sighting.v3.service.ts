@@ -585,13 +585,21 @@ export class OperationSightingV3Service {
             return { operation };
         }
 
-        const firstDepartureTime =
-            await this.operationQuery.findOneFirstDepartureTimeByOperationIdAndDate(
-                {
-                    operationId: operation.id,
-                    date,
-                },
-            );
+        // 始発の時刻も、乗り移りの判定も、その日の臨時の決まりで絞った区間から決める（ADR-0032）
+        const segments = await this.daySegmentFilter.apply(
+            await this.itinerarySegmentReader.findManyByCalendarIds({
+                calendarIds: daily.operationCalendarIds,
+            }),
+            daily,
+        );
+        const firstStartSeconds = Math.min(
+            ...segments
+                .filter((segment) => segment.operationId === operation.id)
+                .map((segment) => segment.startSeconds),
+        );
+        const firstDepartureTime = Number.isFinite(firstStartSeconds)
+            ? dayjs.tz(date, 'Asia/Tokyo').add(firstStartSeconds, 'second')
+            : null;
         if (!firstDepartureTime) {
             throw new UseCaseError('対象運用の始発時刻を特定できません', {
                 operationId: operation.id,
@@ -603,12 +611,6 @@ export class OperationSightingV3Service {
 
         // 乗り移りで始まる運用は、前の運用の列車が着くまで投稿できない。
         // 始発の 30 分前の判定も当てたまま、遅いほうの時刻から投稿できる（着いてから始発まで間が長い運用で、今より早く投稿できるようにはしない）
-        const segments = await this.daySegmentFilter.apply(
-            await this.itinerarySegmentReader.findManyByCalendarIds({
-                calendarIds: daily.operationCalendarIds,
-            }),
-            daily,
-        );
         const transferStart = TransferStart.find(segments, operation.id);
         if (transferStart) {
             const arrivalTime = dayjs
