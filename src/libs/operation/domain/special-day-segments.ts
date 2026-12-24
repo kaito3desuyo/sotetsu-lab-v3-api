@@ -68,3 +68,22 @@ export function filterSegmentsForDay(
         ? filterSegmentsForRegularDay(segments)
         : filterSegmentsForSpecialDay(segments, scope);
 }
+
+/**
+ * filterSegmentsForDay を、区間以外の行（運用の列車 tripOperationLists など）にも当てる。
+ * 行を区間に写して決まりを当て、残った区間の行だけを元の順で返す。決まりの中身は filterSegmentsForDay にしか無い。
+ */
+export function filterItemsForDay<T>(
+    items: readonly T[],
+    scope: SpecialDayTripScope | null,
+    toSegment: (item: T) => ItinerarySegment,
+): T[] {
+    const pairs = items.map((item) => ({ item, segment: toSegment(item) }));
+    const kept = new Set(
+        filterSegmentsForDay(
+            pairs.map((pair) => pair.segment),
+            scope,
+        ),
+    );
+    return pairs.filter((pair) => kept.has(pair.segment)).map((p) => p.item);
+}

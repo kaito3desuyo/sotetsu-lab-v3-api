@@ -20,4 +20,13 @@ export class SpecialDayReader {
         }
         return source;
     }
+
+    /** 渡したカレンダーのうち、臨時ダイヤのものの id（区間の tripCalendarSpecial を決める材料） */
+    async findSpecialCalendarIds(ids: string[]): Promise<Set<string>> {
+        return new Set(
+            await this.calendarQuery.findSpecialCalendarIds({
+                ids: [...new Set(ids)],
+            }),
+        );
+    }
 }

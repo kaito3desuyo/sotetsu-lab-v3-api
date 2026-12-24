@@ -65,4 +65,15 @@ describe('DaySegmentFilter', () => {
         expect(result).toBe(segments);
         expect(load).not.toHaveBeenCalled();
     });
+
+    it('applyTo は区間でない行にも同じ決まりを当て、元の行を元の順で返す', async () => {
+        const rows = segments.map((segment) => ({ row: segment.id, segment }));
+        const result = await filter.applyTo(
+            rows,
+            { specialCalendarIds: [] },
+            (r) => r.segment,
+        );
+        expect(result.map((r) => r.row)).toEqual(['p', 'c']);
+        expect(result[0]).toBe(rows[0]);
+    });
 });

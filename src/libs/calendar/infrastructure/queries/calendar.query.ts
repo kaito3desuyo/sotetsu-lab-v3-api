@@ -63,6 +63,18 @@ export class CalendarQuery {
         return CalendarDtoBuilder.buildFromModel(model);
     }
 
+    /** 渡したカレンダーのうち、臨時の設定を持つもの（臨時ダイヤ）の id */
+    async findSpecialCalendarIds(params: { ids: string[] }): Promise<string[]> {
+        const { ids } = params;
+        if (ids.length === 0) return [];
+        const rows = await this.calendarSpecialSettingRepository
+            .createQueryBuilder('setting')
+            .select('setting.calendarId', 'calendarId')
+            .where('setting.calendar_id IN (:...ids)', { ids })
+            .getRawMany<{ calendarId: string }>();
+        return rows.map((row) => row.calendarId);
+    }
+
     /** 1 件のカレンダーの種類。臨時の設定があれば special、親だけなら cancellable */
     async findKindById(params: { id: string }): Promise<CalendarKind> {
         const { id } = params;
