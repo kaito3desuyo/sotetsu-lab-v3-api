@@ -1353,7 +1353,11 @@ describe('TripBlockV3Service - trip summaries', () => {
             kinds: ['cancellable'],
         });
         expect(mockTripSummaryQuery.findManyByCalendarIds).toHaveBeenCalledWith(
-            { calendarIds: ['c1', 'c2'], tripDirection: 0, stationId: undefined },
+            {
+                calendarIds: ['c1', 'c2'],
+                tripDirection: 0,
+                stationId: undefined,
+            },
         );
         const [call] = callsOf('trip-summaries-v2');
         expect(call.key).toEqual(['c1,c2', 0, '']);
@@ -1376,6 +1380,22 @@ describe('TripBlockV3Service - trip summaries', () => {
         );
         const [call] = callsOf('trip-summaries-v2');
         expect(call.key).toEqual(['c1,c2', 0, 's5']);
+    });
+
+    it('findTripSummaries は tripDirection を省くと、キーの向きの欄を空文字にして 0・1 と別に持つ', async () => {
+        mockTripSummaryQuery.findManyByCalendarIds.mockResolvedValue([]);
+
+        await service.findTripSummaries({ calendarId: 'c1' });
+
+        expect(mockTripSummaryQuery.findManyByCalendarIds).toHaveBeenCalledWith(
+            {
+                calendarIds: ['c1', 'c2'],
+                tripDirection: undefined,
+                stationId: undefined,
+            },
+        );
+        const [call] = callsOf('trip-summaries-v2');
+        expect(call.key).toEqual(['c1,c2', '', '']);
     });
 
     it('findTripSummariesByTripBlockId は結果をそのまま返し、共有キャッシュに載せない', async () => {
