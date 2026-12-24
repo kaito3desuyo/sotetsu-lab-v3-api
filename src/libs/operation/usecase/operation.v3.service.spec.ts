@@ -1106,35 +1106,96 @@ describe('OperationV3Service - asSpecial（臨時ダイヤの日の運用）', (
 });
 
 describe('OperationV3Service - 次の運用の候補', () => {
-    it('定期の日の決まりで、ほかの臨時の列車の区間を候補に出さない', async () => {
+    let service: OperationV3Service;
+    const seg = (
+        id: string,
+        operationCalendarId: string,
+        tripCalendarId: string,
+        special: boolean,
+    ) => ({
+        id,
+        tripId: `t-${id}`,
+        tripBlockId: `b-${id}`,
+        operationId: `o-${operationCalendarId}`,
+        operationNumber: '11',
+        startStationId: 'st',
+        endStationId: 'en',
+        startSeconds: 100,
+        endSeconds: 200,
+        nextTripOperationListId: null,
+        operationCalendarId,
+        tripCalendarId,
+        tripCalendarSpecial: special,
+    });
+    const ids = (r: unknown) =>
+        (r as { tripOperationListId: string }[]).map(
+            (x) => x.tripOperationListId,
+        );
+
+    beforeEach(async () => {
         vi.clearAllMocks();
-        const service = await buildService();
-        const seg = (id: string, tripCalendarId: string, special: boolean) => ({
-            id,
-            tripId: `t-${id}`,
-            tripBlockId: `b-${id}`,
-            operationId: 'o',
-            operationNumber: '11',
-            startStationId: 'st',
-            endStationId: 'en',
-            startSeconds: 100,
-            endSeconds: 200,
-            nextTripOperationListId: null,
-            operationCalendarId: 'P',
-            tripCalendarId,
-            tripCalendarSpecial: special,
-        });
+        service = await buildService();
+    });
+
+    it('asSpecial なしは定期の日の決まりで、臨時の列車を候補に出さない', async () => {
         mockItinerarySegmentReader.findManyByCalendarId.mockResolvedValue([
-            seg('p', 'P', false),
-            seg('t', 'T', true),
+            seg('p', 'P', 'P', false),
+            seg('s', 'P', 'S', true),
+            seg('t', 'P', 'T', true),
         ]);
 
-        const result = (await service.findManyNextSegmentCandidates({
+        const result = await service.findManyNextSegmentCandidates({
             calendarId: 'P',
             stationId: 'st',
             afterSeconds: 0,
-        })) as { tripOperationListId: string }[];
+        });
 
-        expect(result.map((r) => r.tripOperationListId)).toEqual(['p']);
+        expect(ids(result)).toEqual(['p']);
+        expect(mockSpecialDayReader.load).not.toHaveBeenCalled();
+    });
+
+    describe('asSpecial あり', () => {
+        beforeEach(() => {
+            mockSpecialDayReader.load.mockResolvedValue({
+                id: 'S',
+                kind: 'special',
+                parentCalendarIds: ['P'],
+                operationMode: 'append',
+                cancelledCalendarIds: ['C'],
+            });
+            mockItinerarySegmentReader.findManyByCalendarIds.mockResolvedValue([
+                seg('p', 'P', 'P', false),
+                seg('s', 'P', 'S', true),
+                seg('t', 'P', 'T', true),
+                seg('c', 'P', 'C', false),
+                seg('own', 'S', 'S', true),
+            ]);
+        });
+
+        it('S の日の運用の区間で絞る。親の運用に載せた S の列車と S の運用の列車は出て、ほかの臨時 T と運休させる C は出ない', async () => {
+            const result = await service.findManyNextSegmentCandidates({
+                calendarId: 'P',
+                stationId: 'st',
+                afterSeconds: 0,
+                asSpecial: 'S',
+            });
+
+            expect(mockSpecialDayReader.load).toHaveBeenCalledWith('S');
+            expect(
+                mockItinerarySegmentReader.findManyByCalendarIds,
+            ).toHaveBeenCalledWith({ calendarIds: ['P', 'S'] });
+            expect(ids(result).sort()).toEqual(['own', 'p', 's']);
+        });
+
+        it('calendarId が S の親でなければ UseCaseError（422）', async () => {
+            await expect(
+                service.findManyNextSegmentCandidates({
+                    calendarId: 'X',
+                    stationId: 'st',
+                    afterSeconds: 0,
+                    asSpecial: 'S',
+                }),
+            ).rejects.toBeInstanceOf(UseCaseError);
+        });
     });
 });

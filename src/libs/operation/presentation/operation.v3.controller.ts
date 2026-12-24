@@ -134,6 +134,7 @@ export class OperationV3Controller {
             calendarId: query.calendarId,
             stationId: query.stationId,
             afterSeconds: Number(query.afterSeconds) || 0,
+            asSpecial: query.asSpecial,
             include,
             fields,
         });

@@ -294,6 +294,20 @@ export class OperationV3Service {
         return result.map((o) => serializeSelection(o, tree, selection));
     }
 
+    /** S の日の運用のダイヤの区間を読み、S の日の規則で絞る（臨時自身の運用の区間も入る） */
+    async #loadSegmentsForSpecialDay(
+        calendarId: string,
+        asSpecial: string,
+    ): Promise<ItinerarySegment[]> {
+        const { operationCalendarIds, tripScope } =
+            await this.#resolveSpecialDay(asSpecial, calendarId);
+        const segments =
+            await this.itinerarySegmentReader.findManyByCalendarIds({
+                calendarIds: operationCalendarIds,
+            });
+        return filterSegmentsForDay(segments, tripScope);
+    }
+
     /**
      * calendarId か date（その日の運用のカレンダー）のどちらかで区間を読む。
      * asSpecial があれば、S の日の運用のダイヤの区間を読み、S の日の規則で絞る。
@@ -306,13 +320,7 @@ export class OperationV3Service {
     }): Promise<ItinerarySegment[]> {
         const { calendarId, date, asSpecial } = params;
         if (calendarId !== undefined && asSpecial) {
-            const { operationCalendarIds, tripScope } =
-                await this.#resolveSpecialDay(asSpecial, calendarId);
-            const segments =
-                await this.itinerarySegmentReader.findManyByCalendarIds({
-                    calendarIds: operationCalendarIds,
-                });
-            return filterSegmentsForDay(segments, tripScope);
+            return this.#loadSegmentsForSpecialDay(calendarId, asSpecial);
         }
         if (calendarId !== undefined) {
             // 運用表の取得（scope なし）と同じく、別の臨時の列車の区間は外す
@@ -345,25 +353,37 @@ export class OperationV3Service {
         calendarId: string;
         stationId?: string;
         afterSeconds: number;
+        asSpecial?: string;
         include?: unknown;
         fields?: unknown;
     }): Promise<NextSegmentCandidateDto[] | Record<string, unknown>[]> {
-        const { calendarId, stationId, afterSeconds, include, fields } = params;
+        const {
+            calendarId,
+            stationId,
+            afterSeconds,
+            asSpecial,
+            include,
+            fields,
+        } = params;
         const tree = NEXT_SEGMENT_CANDIDATE_SELECTION_TREE;
         const selection = parseFieldsOnly({ include, fields }, tree);
 
         if (!stationId) return [];
 
-        // 引数は calendarId だけで、編集中の列車が分からない。定期の日の決まりで、ほかの臨時の列車を候補・「つながり済み」から外す
-        const result = buildNextSegmentCandidates(
-            filterSegmentsForDay(
-                await this.itinerarySegmentReader.findManyByCalendarId({
-                    calendarId,
-                }),
-                null,
-            ),
-            { stationId, afterSeconds },
-        );
+        // asSpecial があればその臨時の日の区間（親の運用に載せた臨時の列車も候補になる）。
+        // 無ければ、編集中の列車が分からないので定期の日の決まりで、ほかの臨時の列車を候補・「つながり済み」から外す
+        const segments = asSpecial
+            ? await this.#loadSegmentsForSpecialDay(calendarId, asSpecial)
+            : filterSegmentsForDay(
+                  await this.itinerarySegmentReader.findManyByCalendarId({
+                      calendarId,
+                  }),
+                  null,
+              );
+        const result = buildNextSegmentCandidates(segments, {
+            stationId,
+            afterSeconds,
+        });
 
         if (!selection) {
             return result;
