@@ -1,5 +1,13 @@
+import {
+    CASE_CALENDARS,
+    TRIP_CASES,
+} from './special-day-trip-cases.fixture-spec.js';
 import type { ItinerarySegment } from './itinerary-link-rule.domain.js';
-import { filterSegmentsForSpecialDay } from './special-day-segments.js';
+import {
+    filterSegmentsForDay,
+    filterSegmentsForRegularDay,
+    filterSegmentsForSpecialDay,
+} from './special-day-segments.js';
 
 const scope = { specialCalendarId: 'S', cancelledCalendarIds: ['C1'] };
 
@@ -65,5 +73,59 @@ describe('filterSegmentsForSpecialDay', () => {
             'x',
             'y',
         ]);
+    });
+});
+
+describe('filterSegmentsForRegularDay', () => {
+    it('列車のダイヤが臨時で、運用のダイヤと違う区間だけを外す', () => {
+        const segments = [
+            seg('p', 'P', 'P'),
+            seg('n', 'P', null),
+            seg('own', 'S', 'S', true),
+            seg('t', 'P', 'T', true),
+            seg('c1', 'P', 'C1'),
+        ];
+        expect(ids(filterSegmentsForRegularDay(segments))).toEqual([
+            'p',
+            'n',
+            'own',
+            'c1',
+        ]);
+    });
+
+    it('運用のダイヤ・臨時かどうかが無い区間は残す', () => {
+        const bare = { ...seg('x', 'P', 'T', true) };
+        delete bare.operationCalendarId;
+        const bare2 = { ...seg('y', 'P', 'T') };
+        delete bare2.tripCalendarSpecial;
+        expect(ids(filterSegmentsForRegularDay([bare, bare2]))).toEqual([
+            'x',
+            'y',
+        ]);
+    });
+});
+
+describe('filterSegmentsForDay', () => {
+    it('scope が null なら定期の日、あれば臨時の日の決まりで絞る', () => {
+        const segments = [seg('s', 'P', 'S', true), seg('c1', 'P', 'C1')];
+        expect(ids(filterSegmentsForDay(segments, null))).toEqual(['c1']);
+        expect(ids(filterSegmentsForDay(segments, scope))).toEqual(['s']);
+    });
+
+    describe('一覧の SQL と共通の例', () => {
+        it.each(TRIP_CASES)('$name', (c) => {
+            const segment = seg(
+                'x',
+                c.operationCalendarId,
+                c.tripCalendarId,
+                c.tripCalendarId !== null &&
+                    (CASE_CALENDARS.special as readonly string[]).includes(
+                        c.tripCalendarId,
+                    ),
+            );
+            expect(filterSegmentsForDay([segment], c.scope).length === 1).toBe(
+                c.kept,
+            );
+        });
     });
 });

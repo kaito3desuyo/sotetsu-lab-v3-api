@@ -60,6 +60,7 @@ describe('DailyTimetableReader', () => {
         expect(result?.tripCalendarIds).toEqual(['A', 'C', 'R']);
         expect(result?.operationCalendarIds).toEqual(['A', 'R']);
         expect(result?.regulars.map((c) => c.id)).toEqual(['R']);
+        expect(result?.specialCalendarIds).toEqual(['A']);
     });
 
     it('定期が複数なら startDate の新しい方が先', async () => {

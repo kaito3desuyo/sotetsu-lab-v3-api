@@ -10,6 +10,7 @@ import { OperationSightingQuery } from '../infrastructure/queries/operation-sigh
 import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { FormationQuery } from '../../formation/infrastructure/queries/formation.query.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
+import { DaySegmentFilter } from '../../operation/usecase/day-segment.filter.js';
 import { ItinerarySegmentReader } from '../../operation/usecase/itinerary-segment.reader.js';
 import { ItinerarySegment } from '../../operation/domain/itinerary-link-rule.domain.js';
 import { OperationSightingV3TimeCrossSectionService } from './operation-sighting.v3.time-cross-section.service.js';
@@ -40,6 +41,11 @@ const mockOperationSightingQuery = {
     findManyBySightingTimeRange: vi.fn() as AnyMock,
     findManyBySpecificPeriod: vi.fn() as AnyMock,
 };
+/** 絞りは day-segment.filter.spec で確かめる。ここでは通すだけ */
+const mockDaySegmentFilter = {
+    apply: vi.fn(async (segments: unknown[]) => segments),
+};
+
 const mockItinerarySegmentReader = {
     findManyByCalendarIds: vi.fn() as AnyMock,
 };
@@ -85,6 +91,7 @@ async function buildService(): Promise<OperationSightingV3TimeCrossSectionServic
                 provide: ItinerarySegmentReader,
                 useValue: mockItinerarySegmentReader,
             },
+            { provide: DaySegmentFilter, useValue: mockDaySegmentFilter },
         ],
     }).compile();
     return module.get(OperationSightingV3TimeCrossSectionService);

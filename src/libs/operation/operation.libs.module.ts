@@ -6,6 +6,8 @@ import { OperationCommand } from './infrastructure/commands/operation.command.js
 import { OperationModel } from './infrastructure/models/operation.model.js';
 import { ItinerarySegmentQuery } from './infrastructure/queries/itinerary-segment.query.js';
 import { OperationQuery } from './infrastructure/queries/operation.query.js';
+import { CalendarLibsModule } from '../calendar/calendar.libs.module.js';
+import { DaySegmentFilter } from './usecase/day-segment.filter.js';
 import { ItinerarySegmentReader } from './usecase/itinerary-segment.reader.js';
 import { OperationCurrentPositionReader } from './usecase/operation-current-position.reader.js';
 
@@ -13,12 +15,14 @@ import { OperationCurrentPositionReader } from './usecase/operation-current-posi
     imports: [
         TypeOrmModule.forFeature([OperationModel, TripOperationListModel]),
         SharedCacheModule,
+        CalendarLibsModule,
     ],
     exports: [
         OperationCommand,
         OperationQuery,
         ItinerarySegmentQuery,
         ItinerarySegmentReader,
+        DaySegmentFilter,
         OperationCurrentPositionReader,
     ],
     providers: [
@@ -26,6 +30,7 @@ import { OperationCurrentPositionReader } from './usecase/operation-current-posi
         OperationQuery,
         ItinerarySegmentQuery,
         ItinerarySegmentReader,
+        DaySegmentFilter,
         OperationCurrentPositionReader,
     ],
 })

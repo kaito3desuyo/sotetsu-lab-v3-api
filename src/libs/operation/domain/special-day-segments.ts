@@ -35,3 +35,36 @@ export function filterSegmentsForSpecialDay(
         return true;
     });
 }
+
+/**
+ * 臨時ダイヤの日でない日（定期だけの日）の区間に絞る。OperationQuery の #notOtherSpecialTrip（scope なし）と同じ条件。
+ * - 列車のダイヤが臨時で、運用のダイヤと違えば外す
+ * operationCalendarId・tripCalendarSpecial が無い区間は、その条件を当てずに残す。
+ */
+export function filterSegmentsForRegularDay(
+    segments: readonly ItinerarySegment[],
+): ItinerarySegment[] {
+    return segments.filter((segment) => {
+        const { operationCalendarId, tripCalendarId, tripCalendarSpecial } =
+            segment;
+        return !(
+            tripCalendarSpecial === true &&
+            operationCalendarId !== undefined &&
+            tripCalendarId != null &&
+            tripCalendarId !== operationCalendarId
+        );
+    });
+}
+
+/**
+ * 区間を読む口は、ほかの臨時の列車を外すとき必ずこの入口を通す（ADR-0032）。
+ * 臨時の日なら scope（resolveSpecialDay の tripScope）、定期の日なら null。
+ */
+export function filterSegmentsForDay(
+    segments: readonly ItinerarySegment[],
+    scope: SpecialDayTripScope | null,
+): ItinerarySegment[] {
+    return scope === null
+        ? filterSegmentsForRegularDay(segments)
+        : filterSegmentsForSpecialDay(segments, scope);
+}

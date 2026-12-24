@@ -118,6 +118,24 @@ describe('OperationV3Controller (itinerary-links / next-operation-candidates)', 
         });
     });
 
+    it('GET /next-operation-candidates は asSpecial を渡し、UUID でなければ検証エラー', async () => {
+        const special = '7c1d2e3f-4a5b-4c6d-8e7f-1a2b3c4d5e6f';
+        const ok = await request(app.getHttpServer()).get(
+            `/next-operation-candidates?calendarId=${CALENDAR_ID}&stationId=st1&asSpecial=${special}`,
+        );
+        expect(ok.status).toBe(200);
+        expect(service.findManyNextSegmentCandidates).toHaveBeenCalledWith(
+            expect.objectContaining({ asSpecial: special }),
+        );
+        service.findManyNextSegmentCandidates.mockClear();
+
+        const ng = await request(app.getHttpServer()).get(
+            `/next-operation-candidates?calendarId=${CALENDAR_ID}&stationId=st1&asSpecial=abc`,
+        );
+        expect(ng.status).toBe(validationPipeOptions.errorHttpStatusCode);
+        expect(service.findManyNextSegmentCandidates).not.toHaveBeenCalled();
+    });
+
     it('stationId が無くても stationId なしでサービスに渡す（空にするのはサービス）', async () => {
         const res = await request(app.getHttpServer()).get(
             `/next-operation-candidates?calendarId=${CALENDAR_ID}`,

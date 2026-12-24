@@ -6,6 +6,7 @@ import { parseSelection } from '../../../core/utils/selection/parse-selection.js
 import { serializeSelection } from '../../../core/utils/selection/serialize-selection.js';
 import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { VehicleItineraryReadModel } from '../../operation/usecase/read-models/vehicle-itinerary.read-model.js';
+import { DaySegmentFilter } from '../../operation/usecase/day-segment.filter.js';
 import { ItinerarySegmentReader } from '../../operation/usecase/itinerary-segment.reader.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
 import {
@@ -35,6 +36,7 @@ export class OperationSightingV3ListService {
         private readonly dailyTimetableReader: DailyTimetableReader,
         private readonly operationQuery: OperationQuery,
         private readonly itinerarySegmentReader: ItinerarySegmentReader,
+        private readonly daySegmentFilter: DaySegmentFilter,
     ) {}
 
     /** 投稿者（利用者）ごとの目撃を created_at の新しい順に。無効化したものも含む */
@@ -243,6 +245,9 @@ export class OperationSightingV3ListService {
                     key,
                     this.itinerarySegmentReader
                         .findManyByCalendarIds({ calendarIds })
+                        .then((segments) =>
+                            this.daySegmentFilter.apply(segments, daily),
+                        )
                         .then((segments) =>
                             VehicleItineraryReadModel.create(segments),
                         ),
