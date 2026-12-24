@@ -3,7 +3,11 @@ import { InjectRepository } from '@nestjs/typeorm';
 import dayjs from 'dayjs';
 import omit from 'just-omit';
 import { FindManyOptions, Repository, SelectQueryBuilder } from 'typeorm';
-import type { SpecialDayTripScope } from '../../../calendar/domain/special-day.js';
+import {
+    isUnfilteredDay,
+    type SpecialDayTripScope,
+    type TripDayScope,
+} from '../../../calendar/domain/special-day.js';
 import { CalendarSpecialSettingModel } from '../../../calendar/infrastructure/models/calendar-special-setting.model.js';
 import { TripModel } from '../../../trip/infrastructure/models/trip.model.js';
 import type { Selection } from '../../../../core/utils/selection/parse-selection.js';
@@ -229,8 +233,10 @@ export class OperationQuery {
      */
     #notOtherSpecialTrip(
         qb: SelectQueryBuilder<OperationModel>,
-        scope?: SpecialDayTripScope,
+        scope?: TripDayScope,
     ): string {
+        // 臨時が 2 件以上当たる日は、呼び出し側が明示したときだけ絞らない（scope なしは定期の日の決まり）
+        if (scope && isUnfilteredDay(scope)) return 'TRUE';
         const otherSub = qb
             .subQuery()
             .select('1')
@@ -271,7 +277,7 @@ export class OperationQuery {
 
     async findOneWithTrips(params: {
         operationId: string;
-        scope?: SpecialDayTripScope;
+        scope?: TripDayScope;
     }): Promise<OperationWithTripsDto | null> {
         const { operationId, scope } = params;
 
@@ -358,10 +364,7 @@ export class OperationQuery {
      * `findManyWithTrips`・`findOneWithTrips` と同じ形で、`include`・`fields` で選んだ関連・列だけを返す
      * 問い合わせを組み立てる（docs/adr/0010-v3-include-and-fields.md）。区間の並びは返す列に関わらず時刻順のまま。
      */
-    #withTripsSelectionQuery(
-        selection: Selection,
-        scope?: SpecialDayTripScope,
-    ) {
+    #withTripsSelectionQuery(selection: Selection, scope?: TripDayScope) {
         const tree = OPERATION_WITH_TRIPS_SELECTION_TREE;
         const { operation, trips } = tree.relations;
 
@@ -459,7 +462,7 @@ export class OperationQuery {
 
     /** `findOneWithTrips` の選択の版（`findManyWithTripsWithSelection` と同じ形・並び） */
     async findOneWithTripsWithSelection(
-        params: { operationId: string; scope?: SpecialDayTripScope },
+        params: { operationId: string; scope?: TripDayScope },
         selection: Selection,
     ): Promise<Record<string, unknown> | null> {
         const { operationId, scope } = params;
@@ -537,41 +540,5 @@ export class OperationQuery {
         }
 
         return OperationDtoBuilder.buildFromModel(model);
-    }
-
-    async findOneFirstDepartureTimeByOperationIdAndDate(params: {
-        operationId: string;
-        date: string;
-    }): Promise<dayjs.Dayjs | null> {
-        const { operationId, date } = params;
-
-        const firstDeparture = await this.operationRepository
-            .createQueryBuilder('operation')
-            .select('startTime.departureDays', 'departureDays')
-            .addSelect('startTime.departureTime', 'departureTime')
-            .leftJoin('operation.tripOperationLists', 'tripOperationList')
-            .leftJoin('tripOperationList.startTime', 'startTime')
-            .where('operation.id = :operationId', { operationId })
-            .andWhere('startTime.departureDays IS NOT NULL')
-            .andWhere('startTime.departureTime IS NOT NULL')
-            .orderBy('startTime.departureDays', 'ASC')
-            .addOrderBy('startTime.departureTime', 'ASC')
-            .limit(1)
-            .getRawOne<{ departureDays: number; departureTime: string }>();
-
-        if (!firstDeparture) {
-            return null;
-        }
-
-        const dateTimeStr = `${date} ${firstDeparture.departureTime}`;
-        const format = 'YYYY-MM-DD HH:mm:ss';
-
-        if (!dayjs(dateTimeStr, format, true).isValid()) {
-            return null;
-        }
-
-        return dayjs
-            .tz(dateTimeStr, format, 'Asia/Tokyo')
-            .add(Number(firstDeparture.departureDays) - 1, 'day');
     }
 }

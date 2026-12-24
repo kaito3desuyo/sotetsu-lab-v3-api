@@ -65,4 +65,37 @@ describe('DaySegmentFilter', () => {
         expect(result).toBe(segments);
         expect(load).not.toHaveBeenCalled();
     });
+
+    it('applyTo は区間でない行にも同じ決まりを当て、元の行を元の順で返す', async () => {
+        const rows = segments.map((segment) => ({ row: segment.id, segment }));
+        const result = await filter.applyTo(
+            rows,
+            { specialCalendarIds: [] },
+            (r) => r.segment,
+        );
+        expect(result.map((r) => r.row)).toEqual(['p', 'c']);
+        expect(result[0]).toBe(rows[0]);
+    });
+
+    it('resolveRule は日付から絞り方を 1 か所で選ぶ（0 件は定期・1 件はその臨時・2 件以上は絞らない）', async () => {
+        load.mockResolvedValue({
+            id: 'S',
+            kind: 'special',
+            parentCalendarIds: ['P'],
+            operationMode: 'append',
+            cancelledCalendarIds: ['C'],
+        });
+        expect(await filter.resolveRule({ specialCalendarIds: [] })).toEqual({
+            kind: 'regular',
+        });
+        expect(await filter.resolveRule({ specialCalendarIds: ['S'] })).toEqual(
+            {
+                kind: 'special',
+                scope: { specialCalendarId: 'S', cancelledCalendarIds: ['C'] },
+            },
+        );
+        expect(
+            await filter.resolveRule({ specialCalendarIds: ['S', 'T'] }),
+        ).toEqual({ kind: 'unfiltered' });
+    });
 });

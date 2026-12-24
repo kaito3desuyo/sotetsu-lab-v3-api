@@ -3,7 +3,10 @@ import dayjs from 'dayjs';
 import customParseFormat from 'dayjs/plugin/customParseFormat.js';
 import { UnexpectedError } from '../../../../core/classes/unexpected-error.js';
 import { OperationModel } from '../../infrastructure/models/operation.model.js';
-import { buildOperationCurrentPosition } from './operation-current-position.read-model.js';
+import {
+    buildOperationCurrentPosition,
+    serviceDateOfSearchTime,
+} from './operation-current-position.read-model.js';
 
 dayjs.extend(customParseFormat);
 
@@ -208,5 +211,16 @@ describe('buildOperationCurrentPosition', () => {
                 '2026-10-21T10:30:00+09:00',
             ),
         ).rejects.toThrow(UnexpectedError);
+    });
+});
+
+describe('serviceDateOfSearchTime', () => {
+    it('4 時より前は前日、4 時からは当日の日付', () => {
+        expect(serviceDateOfSearchTime('2026-04-05T03:59:00')).toBe(
+            '2026-04-04',
+        );
+        expect(serviceDateOfSearchTime('2026-04-05T04:00:00')).toBe(
+            '2026-04-05',
+        );
     });
 });

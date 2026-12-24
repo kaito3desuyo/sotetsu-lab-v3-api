@@ -57,7 +57,6 @@ const dailyOf = (id: string, startDate = '2026-01-01') => ({
 });
 const mockOperationQuery = {
     findOneByCalendarIdAndOperationNumber: vi.fn() as AnyMock,
-    findOneFirstDepartureTimeByOperationIdAndDate: vi.fn() as AnyMock,
     findManyByCalendarIds: vi.fn() as AnyMock,
 };
 

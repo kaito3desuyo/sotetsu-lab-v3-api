@@ -976,4 +976,51 @@ describe('OperationQuery - 区間の絞り込みと同じ例', () => {
         const sql = await build(c.scope);
         expect(keptBySql(sql, c)).toBe(c.kept);
     });
+
+    describe('絞らない日（臨時が 2 件以上）', () => {
+        async function joinCondition(scope?: { unfiltered: true }) {
+            const sub: any = {};
+            for (const m of [
+                'select',
+                'from',
+                'innerJoin',
+                'where',
+                'andWhere',
+            ]) {
+                sub[m] = vi.fn().mockReturnValue(sub);
+            }
+            sub.getQuery = vi.fn().mockReturnValue('(OTHER)');
+            const qb: any = {};
+            for (const m of [
+                'select',
+                'leftJoinAndSelect',
+                'where',
+                'orderBy',
+                'addOrderBy',
+            ]) {
+                qb[m] = vi.fn().mockReturnValue(qb);
+            }
+            qb.setParameter = vi.fn().mockReturnValue(qb);
+            qb.subQuery = vi.fn().mockReturnValue(sub);
+            qb.getOne = vi.fn().mockResolvedValue(null);
+            mockCreateQueryBuilder.mockReturnValue(qb);
+            await (
+                await buildQuery()
+            ).findOneWithTrips({
+                operationId: 'op',
+                ...(scope ? { scope } : {}),
+            });
+            return qb.leftJoinAndSelect.mock.calls.find(
+                (c: unknown[]) => c[0] === 'operation.tripOperationLists',
+            )[2] as string;
+        }
+
+        it('明示したときだけ、どの列車も外さない結合条件になる', async () => {
+            expect(await joinCondition({ unfiltered: true })).toBe('TRUE');
+        });
+
+        it('scope なしは今までどおり定期の日の決まり（絞らない扱いにならない）', async () => {
+            expect(await joinCondition()).toBe('NOT EXISTS (OTHER)');
+        });
+    });
 });

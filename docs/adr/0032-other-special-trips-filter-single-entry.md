@@ -26,3 +26,6 @@
 - 定期の日のつながりから、臨時の列車の区間が外れる。目撃の引き継ぎと送信の判定（TransferStart）も同じ区間を使う。
 - 「次の運用」の候補は、省略できる `asSpecial` を受ける。あれば、itinerary-links と同じ読み方でその臨時の日の区間（臨時自身の運用も含む）を読み、臨時の日の決まりで絞る。親の運用に載せた臨時の列車が、交換先の候補から消えないようにするためである。無ければ、編集中の列車が分からないので定期の日の決まりで絞り、ほかの臨時の列車は候補に出さない。
 - 新しく区間を読む口を足すときは、この入口を通す。通さない口が出た場合は、この ADR に理由を足す。
+- 運用の現在位置（`GET /v3/operations/current-positions` と `/:id/current-position`）も、この入口を通す。当初は区間を読む口に数えておらず、5 つ目の見落としだった。臨時の日に、運休させた定期の列車が current に出たため足した。`tripOperationLists` を共有キャッシュから読んだあと、`serviceDateOfSearchTime`（searchTime の 4 時より前は前日）の日付で `DaySegmentFilter#applyTo` に通す。`applyTo` は区間でない行を区間に写して `filterSegmentsForDay` を当てるので、決まりの中身は 1 つのままである。共有キャッシュのキーとタグは変えない。
+- 目撃の投稿の始発時刻の検証（`#resolveOperationContext`）も、専用の SQL をやめ、乗り移りの判定と同じ「入口を通した区間」の最小の出発から決める。
+- 運用の列車一覧の口（`GET /v3/operations/:id/trips`）は、省略できる `date` でその日の決まりを受ける。決まりは `DaySegmentFilter#resolveRule`（定期・その臨時・絞らない）で選び、SQL（`#notOtherSpecialTrip`）には臨時の scope か、2 件以上の日だけ明示の `{ unfiltered: true }` を渡す。`asSpecial` と併用すると 422、運用のダイヤがその日に走らなければ asSpecial と同じ 422 で、一覧（`calendar/:calendarId/trips`）は client が special_id を持つので date を足さない。

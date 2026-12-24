@@ -7,6 +7,19 @@ import { OperationModel } from '../../infrastructure/models/operation.model.js';
 import { OperationCurrentPositionDto } from '../dtos/operation-current-position.dto.js';
 
 /**
+ * 検索時刻の運行日（YYYY-MM-DD）。4 時より前は前日。searchTime が無ければ今。
+ * 現在位置の計算と、その日の臨時の決まりでの絞り込みが同じ日付を使う。
+ */
+export function serviceDateOfSearchTime(
+    searchTime: string | undefined,
+): string {
+    const instance = searchTime ? dayjs(searchTime) : dayjs();
+    return instance
+        .subtract(instance.hour() < 4 ? 1 : 0, 'day')
+        .format('YYYY-MM-DD');
+}
+
+/**
  * 運用の現在位置（検索時刻に対して、前の列車・走行中の列車・次の列車のどれか）を決める。
  * 入力は `tripOperationLists`（trip・startTime・endTime 付き、出発 → 到着の時刻順）を持つ運用の model。
  */
@@ -31,12 +44,14 @@ export function buildOperationCurrentPosition(
     }
 
     const searchTimeInstance = searchTime ? dayjs(searchTime) : dayjs();
-    const dateStr = searchTimeInstance.format('YYYY-MM-DD');
+    // 4 時より前は前日の運行日（serviceDateOfSearchTime）
+    const dateStr = serviceDateOfSearchTime(searchTime);
     // 日数・時刻が null の列は、日数を 0 として扱い、時刻は不正な日時になる（比較はどれも成り立たない）
     const targetTimeInstance = (days: number | null, time: string | null) =>
-        dayjs(`${dateStr} ${time}`, 'YYYY-MM-DD HH:mm:ss')
-            .subtract(searchTimeInstance.hour() < 4 ? 1 : 0, 'day')
-            .add((days ?? 0) - 1, 'day');
+        dayjs(`${dateStr} ${time}`, 'YYYY-MM-DD HH:mm:ss').add(
+            (days ?? 0) - 1,
+            'day',
+        );
     const departureOf = (item: TripOperationListModel) => {
         if (!item.startTime) {
             throw new UnexpectedError('運用の列車に出発の時刻が結合できない', {

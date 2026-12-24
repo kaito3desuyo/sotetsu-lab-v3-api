@@ -15,6 +15,21 @@ export type SpecialDayTripScope = {
     cancelledCalendarIds: string[];
 };
 
+/** 臨時が 2 件以上当たる日の「列車を絞らない」。SQL に明示するときだけ使い、scope なし（定期の日）と取り違えない */
+export type UnfilteredDay = { unfiltered: true };
+
+export type TripDayScope = SpecialDayTripScope | UnfilteredDay;
+
+export function isUnfilteredDay(scope: TripDayScope): scope is UnfilteredDay {
+    return 'unfiltered' in scope;
+}
+
+/** 日付から決まる、その日の列車の絞り方。定期の日・臨時 1 件の日・絞らない日（2 件以上） */
+export type DayRule =
+    | { kind: 'regular' }
+    | { kind: 'special'; scope: SpecialDayTripScope }
+    | { kind: 'unfiltered' };
+
 export type SpecialDay = {
     /** 昇順 */
     operationCalendarIds: string[];

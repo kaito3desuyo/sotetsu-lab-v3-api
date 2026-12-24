@@ -9,7 +9,7 @@ import {
 import { serializeSelection } from '../../../core/utils/selection/serialize-selection.js';
 import {
     type SpecialDay,
-    type SpecialDayTripScope,
+    type TripDayScope,
     resolveSpecialDay,
     specialDayOperationCalendarIds,
 } from '../../calendar/domain/special-day.js';
@@ -17,10 +17,14 @@ import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.rea
 import { SpecialDayReader } from '../../calendar/usecase/special-day.reader.js';
 import { filterSegmentsForDay } from '../domain/special-day-segments.js';
 import { DaySegmentFilter } from './day-segment.filter.js';
-import { buildOperationCurrentPosition } from './read-models/operation-current-position.read-model.js';
+import {
+    buildOperationCurrentPosition,
+    serviceDateOfSearchTime,
+} from './read-models/operation-current-position.read-model.js';
 import { VehicleItineraryReadModel } from './read-models/vehicle-itinerary.read-model.js';
 import { ItinerarySegmentReader } from './itinerary-segment.reader.js';
 import { OperationCurrentPositionReader } from './operation-current-position.reader.js';
+import type { OperationModel } from '../infrastructure/models/operation.model.js';
 import { OperationQuery } from '../infrastructure/queries/operation.query.js';
 import {
     buildNextSegmentCandidates,
@@ -142,7 +146,8 @@ export class OperationV3Service {
             return null;
         }
 
-        const result = buildOperationCurrentPosition(model, searchTime);
+        const [scoped] = await this.#scopeToSearchDay([model], searchTime);
+        const result = buildOperationCurrentPosition(scoped, searchTime);
         if (!selection) {
             return result;
         }
@@ -172,14 +177,76 @@ export class OperationV3Service {
                     bypass: params.bypassCache,
                 },
             );
-        const result = models.map((model) =>
-            buildOperationCurrentPosition(model, searchTime),
+        const result = (await this.#scopeToSearchDay(models, searchTime)).map(
+            (model) => buildOperationCurrentPosition(model, searchTime),
         );
 
         if (!selection) {
             return result;
         }
         return result.map((o) => serializeSelection(o, tree, selection));
+    }
+
+    /**
+     * 現在位置の材料の列車（tripOperationLists）を、searchTime の運行日の決まり（ADR-0032）で絞る。
+     * 共有キャッシュから読んだあとで絞るので、キャッシュのキーとタグは変わらない。
+     * 有効なカレンダーが無い日は絞らない。
+     */
+    async #scopeToSearchDay(
+        models: OperationModel[],
+        searchTime: string | undefined,
+    ): Promise<OperationModel[]> {
+        const daily = await this.dailyTimetableReader.resolve(
+            serviceDateOfSearchTime(searchTime),
+        );
+        if (!daily) return models;
+
+        const tripCalendarIds = models.flatMap((model) =>
+            (model.tripOperationLists ?? []).flatMap((item) =>
+                item.trip?.calendarId ? [item.trip.calendarId] : [],
+            ),
+        );
+        const specialIds =
+            await this.specialDayReader.findSpecialCalendarIds(tripCalendarIds);
+
+        const result: OperationModel[] = [];
+        for (const model of models) {
+            const lists = model.tripOperationLists ?? [];
+            const kept = await this.daySegmentFilter.applyTo(
+                lists,
+                daily,
+                (item): ItinerarySegment => ({
+                    id: item.id,
+                    tripId: item.tripId,
+                    tripBlockId: item.trip?.tripBlockId ?? '',
+                    operationId: model.id,
+                    operationNumber: model.operationNumber,
+                    startStationId: item.startStationId ?? '',
+                    endStationId: item.endStationId ?? '',
+                    startSeconds: 0,
+                    endSeconds: 0,
+                    nextTripOperationListId:
+                        item.nextTripOperationListId ?? null,
+                    operationCalendarId: model.calendarId,
+                    tripCalendarId: item.trip?.calendarId ?? null,
+                    tripCalendarSpecial: item.trip?.calendarId
+                        ? specialIds.has(item.trip.calendarId)
+                        : false,
+                }),
+            );
+            result.push(
+                kept.length === lists.length
+                    ? model
+                    : Object.assign(
+                          Object.create(Object.getPrototypeOf(model)),
+                          model,
+                          {
+                              tripOperationLists: kept,
+                          },
+                      ),
+            );
+        }
+        return result;
     }
 
     /** `include`・`fields` があれば選んだ関連・列だけを返す（docs/adr/0010-v3-include-and-fields.md） */
@@ -216,16 +283,26 @@ export class OperationV3Service {
     async findOneWithTrips(params: {
         operationId: string;
         asSpecial?: string;
+        /** その日に当たる臨時から日の決まりを選ぶ（DaySegmentFilter#resolveRule）。asSpecial とは併用できない */
+        date?: string;
         include?: unknown;
         fields?: unknown;
     }): Promise<OperationWithTripsDto | Record<string, unknown> | null> {
-        const { operationId, asSpecial, include, fields } = params;
+        const { operationId, asSpecial, date, include, fields } = params;
+        if (asSpecial && date) {
+            throw new UseCaseError('asSpecial と date は同時に指定できません', {
+                operationId,
+                specialCalendarId: asSpecial,
+                date,
+            });
+        }
         const selection = parseSelection(
             { include, fields },
             OPERATION_WITH_TRIPS_SELECTION_TREE,
         );
-        let queryParams: { operationId: string; scope?: SpecialDayTripScope } =
-            { operationId };
+        let queryParams: { operationId: string; scope?: TripDayScope } = {
+            operationId,
+        };
         if (asSpecial) {
             const source = await this.specialDayReader.load(asSpecial);
             const [row] =
@@ -248,6 +325,27 @@ export class OperationV3Service {
                     cancelledCalendarIds: source.cancelledCalendarIds,
                 },
             };
+        }
+        if (date) {
+            const daily = await this.dailyTimetableReader.resolve(date);
+            const [row] =
+                await this.operationQuery.findCalendarIdByOperationIds({
+                    operationIds: [operationId],
+                });
+            if (!row) return null;
+            // 運用のダイヤがその日に走らなければ、asSpecial の今の 422 と同じにする
+            if (!daily?.operationCalendarIds.includes(row.calendarId)) {
+                throw new UseCaseError('運用がその日の運用ではありません', {
+                    operationId,
+                    date,
+                });
+            }
+            const rule = await this.daySegmentFilter.resolveRule(daily);
+            if (rule.kind === 'special') {
+                queryParams = { operationId, scope: rule.scope };
+            } else if (rule.kind === 'unfiltered') {
+                queryParams = { operationId, scope: { unfiltered: true } };
+            }
         }
         if (!selection) {
             return this.operationQuery.findOneWithTrips(queryParams);
