@@ -1157,6 +1157,22 @@ describe('OperationV3Service - asSpecial（臨時ダイヤの日の運用）', (
                 });
             });
 
+            it('運用のダイヤがその日に走らなければ、reason 付きの UseCaseError（client はこれだけを列車なしにする）', async () => {
+                mockDailyTimetableReader.resolve.mockResolvedValue({
+                    ...dayOf([]),
+                    operationCalendarIds: ['Q'],
+                });
+
+                await expect(
+                    service.findOneWithTrips({
+                        operationId: 'op1',
+                        date: '2026-04-05',
+                    }),
+                ).rejects.toMatchObject({
+                    context: { reason: 'operation_not_on_date' },
+                });
+            });
+
             it('asSpecial と date の併用は UseCaseError（422）', async () => {
                 await expect(
                     service.findOneWithTrips({

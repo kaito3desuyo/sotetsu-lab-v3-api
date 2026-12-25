@@ -111,6 +111,17 @@ describe('ItinerarySegmentQuery', () => {
         );
     });
 
+    it('manager を渡すと、そのトランザクションで読む', async () => {
+        getRawMany.mockResolvedValue([]);
+        const manager = {
+            getRepository: vi.fn(() => ({ createQueryBuilder: () => qb })),
+        };
+        await query.findManyByCalendarId({ calendarId: 'c' }, manager as never);
+        expect(manager.getRepository).toHaveBeenCalledWith(
+            TripOperationListModel,
+        );
+    });
+
     it('4 本の innerJoin と、カレンダーでの絞り込みを張る', async () => {
         getRawMany.mockResolvedValue([]);
         await query.findManyByCalendarId({ calendarId: 'c' });

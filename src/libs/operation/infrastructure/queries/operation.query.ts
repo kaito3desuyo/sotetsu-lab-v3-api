@@ -2,7 +2,12 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import dayjs from 'dayjs';
 import omit from 'just-omit';
-import { FindManyOptions, Repository, SelectQueryBuilder } from 'typeorm';
+import {
+    EntityManager,
+    FindManyOptions,
+    Repository,
+    SelectQueryBuilder,
+} from 'typeorm';
 import {
     isUnfilteredDay,
     type SpecialDayTripScope,
@@ -196,10 +201,14 @@ export class OperationQuery {
      * 運用の id・運用のダイヤ（calendar_id）・つながる列車のダイヤの組を引く。共有キャッシュのタグ用。
      * 運用に列車が複数あれば、ダイヤの組ごとに行が分かれる（列車が無い、または列車のダイヤが null なら tripCalendarId は null）。
      * 見つからない運用の行は返らない（呼び出し側が運用の数の違いで気づく）。
+     * 書き込みのトランザクションの中で読むときは manager を渡す。
      */
-    async findCalendarIdByOperationIds(params: {
-        operationIds: string[];
-    }): Promise<
+    async findCalendarIdByOperationIds(
+        params: {
+            operationIds: string[];
+        },
+        manager?: EntityManager,
+    ): Promise<
         {
             operationId: string;
             calendarId: string;
@@ -209,7 +218,10 @@ export class OperationQuery {
         const { operationIds } = params;
         if (operationIds.length === 0) return [];
 
-        return this.operationRepository
+        const repository = manager
+            ? manager.getRepository(OperationModel)
+            : this.operationRepository;
+        return repository
             .createQueryBuilder('operation')
             .select('operation.id', 'operationId')
             .addSelect('operation.calendarId', 'calendarId')

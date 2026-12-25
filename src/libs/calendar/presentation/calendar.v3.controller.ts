@@ -273,7 +273,10 @@ export class CalendarV3Controller {
         );
     }
 
-    /** 定期の行か臨時の運転日を、渡した一覧どおりにする（1 つでも断られたら何も書かない） */
+    /**
+     * 定期の行か臨時の運転日を、渡した一覧どおりにする（1 つでも断られたら何も書かない）。
+     * expectedDates が今の行と違えば 409
+     */
     @Put('/:id/dates')
     @RBAC(Role.MANAGER)
     @HttpCode(HttpStatus.NO_CONTENT)
@@ -281,6 +284,10 @@ export class CalendarV3Controller {
         @Param() param: CalendarIdParam,
         @Body() body: ReplaceCalendarDatesDto,
     ): Promise<void> {
-        await this.calendarDatesV3Service.replaceDates(param.id, body.dates);
+        await this.calendarDatesV3Service.replaceDates(
+            param.id,
+            body.dates,
+            body.expectedDates,
+        );
     }
 }

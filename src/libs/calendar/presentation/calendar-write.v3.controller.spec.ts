@@ -1,4 +1,4 @@
-import { ValidationPipe } from '@nestjs/common';
+import { ConflictException, ValidationPipe } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
@@ -566,11 +566,15 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
                     ],
                 });
             expect(ok.status).toBe(204);
-            expect(datesService.replaceDates).toHaveBeenCalledWith(ID, [
-                { date: '2027-11-24', memo: 'テスト' },
-                { date: '2027-11-25', memo: null },
-                { date: '2027-11-26' },
-            ]);
+            expect(datesService.replaceDates).toHaveBeenCalledWith(
+                ID,
+                [
+                    { date: '2027-11-24', memo: 'テスト' },
+                    { date: '2027-11-25', memo: null },
+                    { date: '2027-11-26' },
+                ],
+                undefined,
+            );
             const empty = await request(app.getHttpServer())
                 .put(`/${ID}/dates`)
                 .send({ dates: [] });
@@ -582,6 +586,48 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
                 .put(`/${ID}/dates`)
                 .send({ dates: max });
             expect(okMax.status).toBe(204);
+        });
+
+        it('PUT /:id/dates は読んだときの一覧（expectedDates）も渡し、今の一覧と違えば 409', async () => {
+            const ok = await request(app.getHttpServer())
+                .put(`/${ID}/dates`)
+                .send({
+                    dates: [{ date: '2027-11-24' }],
+                    expectedDates: [
+                        { date: '2027-11-23', memo: '祝' },
+                        { date: '2027-11-24', memo: null },
+                    ],
+                });
+            expect(ok.status).toBe(204);
+            expect(datesService.replaceDates).toHaveBeenCalledWith(
+                ID,
+                [{ date: '2027-11-24' }],
+                [
+                    { date: '2027-11-23', memo: '祝' },
+                    { date: '2027-11-24', memo: null },
+                ],
+            );
+
+            datesService.replaceDates.mockRejectedValueOnce(
+                new ConflictException('changed'),
+            );
+            const conflict = await request(app.getHttpServer())
+                .put(`/${ID}/dates`)
+                .send({ dates: [], expectedDates: [] });
+            expect(conflict.status).toBe(409);
+
+            datesService.replaceDates.mockClear();
+            for (const expectedDates of [
+                [{ date: 'x' }],
+                'not-an-array',
+                Array.from({ length: 1001 }, () => ({ date: '2027-01-01' })),
+            ]) {
+                const ng = await request(app.getHttpServer())
+                    .put(`/${ID}/dates`)
+                    .send({ dates: [], expectedDates });
+                expect(ng.status).toBe(status);
+            }
+            expect(datesService.replaceDates).not.toHaveBeenCalled();
         });
 
         it('PUT /:id/dates は 1001 個・日付でない項目・body 無しは 422', async () => {

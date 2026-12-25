@@ -351,6 +351,22 @@ describe('OperationQuery - findCalendarIdByOperationIds', () => {
         expect(result).toEqual([]);
         expect(mockCreateQueryBuilder).not.toHaveBeenCalled();
     });
+
+    it('manager を渡すと、そのトランザクションで読む', async () => {
+        const manager = {
+            getRepository: vi.fn().mockReturnValue({
+                createQueryBuilder: vi.fn().mockReturnValue(qb),
+            }),
+        };
+
+        await query.findCalendarIdByOperationIds(
+            { operationIds: ['op-1'] },
+            manager as never,
+        );
+
+        expect(manager.getRepository).toHaveBeenCalledWith(OperationModel);
+        expect(mockCreateQueryBuilder).not.toHaveBeenCalled();
+    });
 });
 
 describe('OperationQuery - findManyWithTripsWithSelection', () => {
