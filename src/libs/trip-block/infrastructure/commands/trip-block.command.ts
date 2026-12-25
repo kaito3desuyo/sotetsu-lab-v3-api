@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, Repository, SaveOptions } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { TripOperationListModel } from '../../../trip/infrastructure/models/trip-operation-list.model.js';
 import { TripBlock, TripBlocks } from '../../domain/trip-block.domain.js';
 import { TripBlockDetailsDto } from '../../usecase/dtos/trip-block-details.dto.js';
@@ -21,27 +21,34 @@ export class TripBlockCommand {
         private readonly tripBlockRepository: Repository<TripBlockModel>,
     ) {}
 
+    /** manager を渡すと、呼び出し側のトランザクションで書く */
     async bulkCreate(
         domains: TripBlocks,
-        options?: SaveOptions,
+        manager?: EntityManager,
     ): Promise<TripBlockDetailsDto[]> {
         const models = TripBlocksModelBuilder.buildFromDomain(domains);
-        const result = await this.tripBlockRepository.save(models, options);
+        const repository = manager
+            ? manager.getRepository(TripBlockModel)
+            : this.tripBlockRepository;
+        const result = await repository.save(models);
         return TripBlocksDtoBuilder.buildFromModel(result);
     }
 
     // =========================================================================
 
+    /** manager を渡すと、呼び出し側のトランザクションで書く。渡さなければ自分で張る */
     async replaceOneTripBlockByDomain(
         domain: TripBlock,
+        manager?: EntityManager,
     ): Promise<TripBlockDetailsDto> {
         const model = TripBlockModelBuilder.buildFromDomain(domain);
-        const result = await this.tripBlockRepository.manager.transaction(
-            async (manager) => {
-                await this.clearChangingNextLinks(manager, model);
-                return manager.getRepository(TripBlockModel).save(model);
-            },
-        );
+        const write = async (m: EntityManager) => {
+            await this.clearChangingNextLinks(m, model);
+            return m.getRepository(TripBlockModel).save(model);
+        };
+        const result = manager
+            ? await write(manager)
+            : await this.tripBlockRepository.manager.transaction(write);
         return TripBlockDtoBuilder.buildFromModel(result);
     }
 
@@ -103,11 +110,16 @@ export class TripBlockCommand {
             .execute();
     }
 
+    /** manager を渡すと、呼び出し側のトランザクションで消す */
     async deleteOneTripBlockByDomain(
         domain: TripBlock,
+        manager?: EntityManager,
     ): Promise<TripBlockDetailsDto> {
         const model = TripBlockModelBuilder.buildFromDomain(domain);
-        const result = await this.tripBlockRepository.remove(model);
+        const repository = manager
+            ? manager.getRepository(TripBlockModel)
+            : this.tripBlockRepository;
+        const result = await repository.remove(model);
         return TripBlockDtoBuilder.buildFromModel(result);
     }
 }

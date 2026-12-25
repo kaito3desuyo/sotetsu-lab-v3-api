@@ -7,6 +7,10 @@ import { CacheControlModule } from '../../../core/modules/cache-control/cache-co
 import { RBACGuard } from '../../../core/modules/rbac/rbac.guard.js';
 import { configureExpress } from '../../../core/configs/express-settings.js';
 import { validationPipeOptions } from '../../../core/configs/validator-options.js';
+import { SpecialTimetableV3Service } from '../usecase/special-timetable.v3.service.js';
+import { CalendarDatesV3Service } from '../usecase/calendar-dates.v3.service.js';
+import { RegularTimetableV3Service } from '../usecase/regular-timetable.v3.service.js';
+import { TimetableOperationsV3Service } from '../usecase/timetable-operations.v3.service.js';
 import { CalendarV3Service } from '../usecase/calendar.v3.service.js';
 import { CalendarV3Controller } from './calendar.v3.controller.js';
 
@@ -16,13 +20,23 @@ vi.mock('../../../core/modules/auth/auth.guard.js', () => ({
 
 describe('CalendarV3Controller（日付の検証）', () => {
     let app: NestExpressApplication;
-    const service = { findOneBySpecificDate: vi.fn() };
+    const service = {
+        findOneBySpecificDate: vi.fn(),
+        findManyActiveBySpecificDate: vi.fn(),
+        findOne: vi.fn(),
+    };
 
     beforeAll(async () => {
         const moduleRef = await Test.createTestingModule({
             imports: [CacheControlModule],
             controllers: [CalendarV3Controller],
-            providers: [{ provide: CalendarV3Service, useValue: service }],
+            providers: [
+                { provide: CalendarV3Service, useValue: service },
+                { provide: SpecialTimetableV3Service, useValue: {} },
+                { provide: RegularTimetableV3Service, useValue: {} },
+                { provide: CalendarDatesV3Service, useValue: {} },
+                { provide: TimetableOperationsV3Service, useValue: {} },
+            ],
         })
             .overrideGuard(AuthGuard)
             .useValue({ canActivate: () => true })
@@ -63,4 +77,34 @@ describe('CalendarV3Controller（日付の検証）', () => {
             expect(service.findOneBySpecificDate).not.toHaveBeenCalled();
         },
     );
+
+    describe('/active', () => {
+        it('日付を渡し、結果をそのまま返す。/:id には取られない', async () => {
+            const body = [{ id: 'c1', kind: 'regular' }];
+            service.findManyActiveBySpecificDate.mockResolvedValue(body);
+            const res = await request(app.getHttpServer()).get(
+                '/active?date=2027-03-20',
+            );
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual(body);
+            expect(res.headers['cache-control']).toBe('private, max-age=3600');
+            expect(service.findManyActiveBySpecificDate).toHaveBeenCalledWith({
+                date: '2027-03-20',
+            });
+            expect(service.findOne).not.toHaveBeenCalled();
+        });
+
+        it.each([['/active?date=2027-3-20'], ['/active']])(
+            '%s は検証エラー',
+            async (path) => {
+                const res = await request(app.getHttpServer()).get(path);
+                expect(res.status).toBe(
+                    validationPipeOptions.errorHttpStatusCode,
+                );
+                expect(
+                    service.findManyActiveBySpecificDate,
+                ).not.toHaveBeenCalled();
+            },
+        );
+    });
 });

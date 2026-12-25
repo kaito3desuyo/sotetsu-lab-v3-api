@@ -35,8 +35,6 @@ export class ReplaceTripDto extends ValidatableTripDto<string | undefined> {
 
     calendarId!: string | null;
 
-    extraCalendarId!: string | null;
-
     @ValidateNested({ each: true })
     @Type(() => ReplaceTimeDto)
     @ArrayNotEmpty()

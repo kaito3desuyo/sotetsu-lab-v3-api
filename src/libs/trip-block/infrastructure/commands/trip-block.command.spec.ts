@@ -1,8 +1,14 @@
 import { TripBlockModel } from '../models/trip-block.model.js';
 import { TripOperationListModel } from '../../../trip/infrastructure/models/trip-operation-list.model.js';
 import { TripBlockCommand } from './trip-block.command.js';
-import { TripBlockModelBuilder } from '../builders/trip-block.model.builder.js';
-import { TripBlockDtoBuilder } from '../builders/trip-block.dto.builder.js';
+import {
+    TripBlockModelBuilder,
+    TripBlocksModelBuilder,
+} from '../builders/trip-block.model.builder.js';
+import {
+    TripBlockDtoBuilder,
+    TripBlocksDtoBuilder,
+} from '../builders/trip-block.dto.builder.js';
 
 describe('TripBlockCommand.replaceOneTripBlockByDomain - 次の区間の付け替え', () => {
     const calls: string[] = [];
@@ -87,5 +93,63 @@ describe('TripBlockCommand.replaceOneTripBlockByDomain - 次の区間の付け�
             'except:b',
             'save',
         ]);
+    });
+});
+
+describe('TripBlockCommand - manager を渡すと、そのトランザクションで書く', () => {
+    const tripBlockRepo = {
+        save: vi.fn(async (m: unknown) => m),
+        remove: vi.fn(async (m: unknown) => m),
+    };
+    const manager = { getRepository: vi.fn(() => tripBlockRepo) };
+    const repository = {
+        manager: { transaction: vi.fn() },
+        save: vi.fn(),
+        remove: vi.fn(),
+    };
+    const command = Object.assign(Object.create(TripBlockCommand.prototype), {
+        tripBlockRepository: repository,
+    }) as TripBlockCommand;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.spyOn(TripBlockModelBuilder, 'buildFromDomain').mockReturnValue({
+            trips: [],
+        } as never);
+        vi.spyOn(TripBlockDtoBuilder, 'buildFromModel').mockReturnValue(
+            {} as never,
+        );
+    });
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it('replaceOneTripBlockByDomain は自分でトランザクションを張らない', async () => {
+        await command.replaceOneTripBlockByDomain(
+            {} as never,
+            manager as never,
+        );
+        expect(repository.manager.transaction).not.toHaveBeenCalled();
+        expect(manager.getRepository).toHaveBeenCalledWith(TripBlockModel);
+        expect(tripBlockRepo.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('deleteOneTripBlockByDomain は manager のリポジトリで消す', async () => {
+        await command.deleteOneTripBlockByDomain({} as never, manager as never);
+        expect(manager.getRepository).toHaveBeenCalledWith(TripBlockModel);
+        expect(tripBlockRepo.remove).toHaveBeenCalledTimes(1);
+        expect(repository.remove).not.toHaveBeenCalled();
+    });
+
+    it('bulkCreate は manager のリポジトリで保存する', async () => {
+        vi.spyOn(TripBlocksModelBuilder, 'buildFromDomain').mockReturnValue(
+            [] as never,
+        );
+        vi.spyOn(TripBlocksDtoBuilder, 'buildFromModel').mockReturnValue(
+            [] as never,
+        );
+        await command.bulkCreate([] as never, manager as never);
+        expect(manager.getRepository).toHaveBeenCalledWith(TripBlockModel);
+        expect(tripBlockRepo.save).toHaveBeenCalledTimes(1);
+        expect(repository.save).not.toHaveBeenCalled();
     });
 });

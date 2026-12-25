@@ -26,7 +26,6 @@ export const TripDomainBuilder = {
                 depotIn: dto.depotIn,
                 depotOut: dto.depotOut,
                 calendarId: dto.calendarId,
-                extraCalendarId: dto.extraCalendarId,
                 times: TimesDomainBuilder.buildFromDetailsDto(dto.times),
                 tripOperationLists: TripOperationListsDomainBuilder.buildFromDetailsDto(
                     dto.tripOperationLists,
@@ -46,7 +45,6 @@ export const TripDomainBuilder = {
             depotIn: dto.depotIn,
             depotOut: dto.depotOut,
             calendarId: dto.calendarId,
-            extraCalendarId: dto.extraCalendarId,
             times: TimesDomainBuilder.buildFromCreateDto(dto.times),
             tripOperationLists: TripOperationListsDomainBuilder.buildFromCreateDto(
                 dto.tripOperationLists,
@@ -65,7 +63,6 @@ export const TripDomainBuilder = {
                 depotIn: dto.depotIn,
                 depotOut: dto.depotOut,
                 calendarId: dto.calendarId,
-                extraCalendarId: dto.extraCalendarId,
                 times: TimesDomainBuilder.buildFromReplaceDto(dto.times),
                 tripOperationLists: TripOperationListsDomainBuilder.buildFromReplaceDto(
                     dto.tripOperationLists,

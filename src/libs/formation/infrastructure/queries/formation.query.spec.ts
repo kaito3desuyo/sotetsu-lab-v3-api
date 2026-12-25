@@ -16,6 +16,7 @@ dayjs.extend(customParseFormat);
 type AnyMock = MockedFunction<(...args: any[]) => any>;
 
 const mockGetMany: AnyMock = vi.fn();
+const mockGetOne: AnyMock = vi.fn();
 
 function buildChainableQueryBuilder(): any {
     const qb: any = {};
@@ -32,6 +33,7 @@ function buildChainableQueryBuilder(): any {
         qb[method] = vi.fn().mockReturnValue(qb);
     }
     qb.getMany = mockGetMany;
+    qb.getOne = mockGetOne;
     return qb;
 }
 
@@ -336,6 +338,117 @@ describe('FormationQuery - 選択の取得', () => {
             'modifications.modified_on',
             expect.anything(),
             expect.anything(),
+        );
+    });
+});
+
+describe('FormationQuery - findOneById', () => {
+    let query: FormationQuery;
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        currentQueryBuilder = buildChainableQueryBuilder();
+        mockCreateQueryBuilder.mockReturnValue(currentQueryBuilder);
+        query = await buildQuery();
+    });
+
+    it('無ければ null', async () => {
+        mockGetOne.mockResolvedValue(null);
+        expect(await query.findOneById({ id: 'f1' })).toBeNull();
+        expect(currentQueryBuilder.where).toHaveBeenCalledWith(
+            'formation.id = :id',
+            { id: 'f1' },
+        );
+    });
+
+    it('include に挙げた関連だけを結合し、改造の記録は古い順', async () => {
+        mockGetOne.mockResolvedValue({ id: 'f1', vehicleFormations: [] });
+        const result = await query.findOneById({
+            id: 'f1',
+            include: 'vehicleFormations.vehicle.modifications',
+        });
+        expect(result?.formationId).toBe('f1');
+        expect(currentQueryBuilder.addOrderBy).toHaveBeenCalledWith(
+            'modifications.modified_on',
+            'ASC',
+            'NULLS FIRST',
+        );
+    });
+
+    it('include が無ければ結合しない', async () => {
+        mockGetOne.mockResolvedValue({ id: 'f1' });
+        await query.findOneById({ id: 'f1' });
+        expect(currentQueryBuilder.leftJoin).not.toHaveBeenCalled();
+    });
+});
+
+describe('FormationQuery - findOneByIdWithSelection', () => {
+    let query: FormationQuery;
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        currentQueryBuilder = buildChainableQueryBuilder();
+        mockCreateQueryBuilder.mockReturnValue(currentQueryBuilder);
+        query = await buildQuery();
+    });
+
+    const selection = () =>
+        parseSelection(
+            { include: 'vehicleFormations.vehicle.modifications' },
+            FORMATIONS_AS_OF_SELECTION_TREE,
+        )!;
+
+    it('無ければ null', async () => {
+        mockGetOne.mockResolvedValue(null);
+        expect(
+            await query.findOneByIdWithSelection({ id: 'f1' }, selection()),
+        ).toBeNull();
+    });
+
+    it('null の項目を省き、GET の include と同じ形にする', async () => {
+        mockGetOne.mockResolvedValue({
+            id: 'f1',
+            formationNumber: '10701',
+            startDate: null,
+            endDate: undefined,
+            vehicleFormations: [
+                {
+                    id: 'vf1',
+                    carNumber: 1,
+                    vehicle: {
+                        id: 'v1',
+                        scrappedDate: null,
+                        modifications: [
+                            {
+                                id: 'm1',
+                                kind: 'livery',
+                                value: 'YNB',
+                                modifiedOn: null,
+                                description: null,
+                            },
+                        ],
+                    },
+                },
+            ],
+        });
+        const result = (await query.findOneByIdWithSelection(
+            { id: 'f1' },
+            selection(),
+        )) as Record<string, any>;
+
+        expect(result.id).toBe('f1');
+        expect('startDate' in result).toBe(false);
+        expect('endDate' in result).toBe(false);
+        const vehicle = result.vehicleFormations[0].vehicle;
+        expect('scrappedDate' in vehicle).toBe(false);
+        const modification = vehicle.modifications[0];
+        expect(modification.kind).toBe('livery');
+        expect('modifiedOn' in modification).toBe(false);
+        expect('description' in modification).toBe(false);
+        expect(currentQueryBuilder.addOrderBy).toHaveBeenCalledWith(
+            'modifications.modified_on',
+            'ASC',
+            'NULLS FIRST',
         );
     });
 });

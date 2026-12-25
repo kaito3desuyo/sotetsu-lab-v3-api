@@ -9,5 +9,4 @@ export abstract class BaseTripDto<Id extends string | undefined = string> {
     depotIn!: boolean;
     depotOut!: boolean;
     calendarId!: string | null;
-    extraCalendarId!: string | null;
 }

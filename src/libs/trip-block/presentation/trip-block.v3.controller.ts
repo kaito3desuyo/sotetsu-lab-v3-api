@@ -23,6 +23,8 @@ import { AddTripToTripBlockDto } from '../usecase/dtos/add-trip-to-trip-block.dt
 import { CreateTripBlockDto } from '../usecase/dtos/create-trip-block.dto.js';
 import { DeleteTripFromTripBlockDto } from '../usecase/dtos/delete-trip-from-trip-block.dto.js';
 import { ReplaceTripBlockDto } from '../usecase/dtos/replace-trip-block.dto.js';
+import { TripSummaryDto } from '../usecase/dtos/trip-summary.dto.js';
+import { TripSummaryFindManyQuery } from '../usecase/params/trip-summary-find-many.query.js';
 import { TripBlockDetailsDto } from '../usecase/dtos/trip-block-details.dto.js';
 import { AddTripToTripBlockParam } from '../usecase/params/add-trip-to-trip-block.param.js';
 import { DeleteTripFromTripBlockParam } from '../usecase/params/delete-trip-from-trip-block.param.js';
@@ -46,6 +48,8 @@ export class TripBlockV3Controller {
     ): Promise<TripBlockDetailsDto[] | Record<string, unknown>[]> {
         const result = await this.tripBlockV3Service.findManyByFilter({
             calendarId: query.calendarId,
+            calendarIds: query.calendarIds,
+            includeSpecials: query.includeSpecials,
             tripDirection: query.tripDirection,
             include: query.include,
             fields: query.fields,
@@ -53,6 +57,32 @@ export class TripBlockV3Controller {
         });
 
         return result;
+    }
+
+    /** 列車の一覧を始発と終着だけで返す（管理画面用） */
+    @Get('/trip-summaries')
+    @CacheControl(CACHE_CONTROL.TIMETABLE)
+    @RBAC(Role.EDITOR, Role.MANAGER)
+    async findTripSummaries(
+        @Query() query: TripSummaryFindManyQuery,
+        @Headers('cache-control') cacheControl?: string,
+        @Headers('pragma') pragma?: string,
+    ): Promise<TripSummaryDto[]> {
+        return this.tripBlockV3Service.findTripSummaries({
+            calendarId: query.calendarId,
+            tripDirection: query.tripDirection,
+            stationId: query.stationId,
+            bypassCache: wantsFreshRead({ cacheControl, pragma }),
+        });
+    }
+
+    /** グループの列車を始発と終着だけで返す（管理画面用） */
+    @Get('/:id/trip-summaries')
+    @RBAC(Role.EDITOR, Role.MANAGER)
+    async findTripSummariesByTripBlockId(
+        @Param() param: TripBlockIdParam,
+    ): Promise<TripSummaryDto[]> {
+        return this.tripBlockV3Service.findTripSummariesByTripBlockId(param.id);
     }
 
     /** `include`・`fields` で返す関連・列を選べる（docs/adr/0010-v3-include-and-fields.md） */

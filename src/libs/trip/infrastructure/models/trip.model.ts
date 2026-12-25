@@ -56,10 +56,6 @@ export class TripModel {
     @Index()
     calendarId!: string | null;
 
-    @Column('uuid', { nullable: true })
-    @Index()
-    extraCalendarId!: string | null;
-
     @CreateDateColumn({ type: 'timestamptz', precision: 3 })
     readonly createdAt?: Date;
 
@@ -95,8 +91,4 @@ export class TripModel {
     @ManyToOne(() => CalendarModel)
     @JoinColumn({ name: 'calendar_id' })
     readonly calendar?: Relation<CalendarModel> | null;
-
-    @ManyToOne(() => CalendarModel)
-    @JoinColumn({ name: 'extra_calendar_id' })
-    readonly extraCalendar?: Relation<CalendarModel> | null;
 }

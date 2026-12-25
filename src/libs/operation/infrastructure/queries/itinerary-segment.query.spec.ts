@@ -41,6 +41,9 @@ describe('ItinerarySegmentQuery', () => {
                 arrivalDays: 2,
                 arrivalTime: '00:10:00',
                 nextTripOperationListId: null,
+                operationCalendarId: 'oc',
+                tripCalendarId: 'tc',
+                tripCalendarSpecial: 't',
             },
         ]);
         expect(await query.findManyByCalendarId({ calendarId: 'c' })).toEqual([
@@ -55,8 +58,68 @@ describe('ItinerarySegmentQuery', () => {
                 startSeconds: 8 * 3600,
                 endSeconds: 86400 + 600,
                 nextTripOperationListId: null,
+                depotIn: false,
+                depotOut: false,
+                operationCalendarId: 'oc',
+                tripCalendarId: 'tc',
+                tripCalendarSpecial: true,
             },
         ]);
+    });
+
+    it('入庫・出庫の印を読んで区間に持たせる', async () => {
+        getRawMany.mockResolvedValue([
+            {
+                id: 'a',
+                tripId: 't',
+                tripBlockId: 'b',
+                operationId: 'o',
+                operationNumber: '59',
+                startStationId: 's1',
+                endStationId: 's2',
+                departureDays: 1,
+                departureTime: '09:00:00',
+                arrivalDays: 1,
+                arrivalTime: '11:31:00',
+                nextTripOperationListId: null,
+                depotIn: true,
+                depotOut: false,
+            },
+        ]);
+        const [segment] = await query.findManyByCalendarId({ calendarId: 'c' });
+        expect(segment.tripCalendarSpecial).toBe(false);
+        expect(segment.depotIn).toBe(true);
+        expect(segment.depotOut).toBe(false);
+        expect(qb.addSelect).toHaveBeenCalledWith('trip.depotIn', 'depotIn');
+        expect(qb.addSelect).toHaveBeenCalledWith('trip.depotOut', 'depotOut');
+    });
+
+    it('運用のダイヤ・列車のダイヤ・列車のダイヤが臨時かを選ぶ', async () => {
+        getRawMany.mockResolvedValue([]);
+        await query.findManyByCalendarId({ calendarId: 'c' });
+        expect(qb.addSelect).toHaveBeenCalledWith(
+            'operation.calendarId',
+            'operationCalendarId',
+        );
+        expect(qb.addSelect).toHaveBeenCalledWith(
+            'trip.calendarId',
+            'tripCalendarId',
+        );
+        expect(qb.addSelect).toHaveBeenCalledWith(
+            'EXISTS (SELECT 1 FROM calendar_special_settings s WHERE s.calendar_id = trip.calendar_id)',
+            'tripCalendarSpecial',
+        );
+    });
+
+    it('manager を渡すと、そのトランザクションで読む', async () => {
+        getRawMany.mockResolvedValue([]);
+        const manager = {
+            getRepository: vi.fn(() => ({ createQueryBuilder: () => qb })),
+        };
+        await query.findManyByCalendarId({ calendarId: 'c' }, manager as never);
+        expect(manager.getRepository).toHaveBeenCalledWith(
+            TripOperationListModel,
+        );
     });
 
     it('4 本の innerJoin と、カレンダーでの絞り込みを張る', async () => {

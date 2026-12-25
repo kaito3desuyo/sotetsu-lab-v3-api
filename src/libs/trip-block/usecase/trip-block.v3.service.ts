@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { DataSource, EntityManager } from 'typeorm';
 import { CdnInvalidation } from '../../../core/modules/cdn-invalidation/cdn-invalidation.js';
 import { calendarCacheTags } from '../../../core/modules/cdn-invalidation/cache-tags.js';
 import { SharedCache } from '../../../core/modules/shared-cache/shared-cache.js';
@@ -8,11 +9,15 @@ import { secondsOfServiceDay } from '../../../core/utils/datetime.js';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { parseSelection } from '../../../core/utils/selection/parse-selection.js';
 import { NextOperationPolicy } from '../../operation/domain/next-operation-policy.domain.js';
+import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
 import { ItinerarySegmentQuery } from '../../operation/infrastructure/queries/itinerary-segment.query.js';
 import { Trips } from '../../trip/domain/trip.domain.js';
+import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
+import { lockTimetableWrites } from '../../calendar/usecase/timetable-write-lock.js';
 import { TripBlock } from '../domain/trip-block.domain.js';
 import { TripBlockCommand } from '../infrastructure/commands/trip-block.command.js';
 import { TripBlockQuery } from '../infrastructure/queries/trip-block.query.js';
+import { TripSummaryQuery } from '../infrastructure/queries/trip-summary.query.js';
 import {
     TripBlockDomainBuilder,
     TripBlocksDomainBuilder,
@@ -22,6 +27,7 @@ import { CreateTripBlockDto } from './dtos/create-trip-block.dto.js';
 import { DeleteTripFromTripBlockDto } from './dtos/delete-trip-from-trip-block.dto.js';
 import { ReplaceTripBlockDto } from './dtos/replace-trip-block.dto.js';
 import { TripBlockDetailsDto } from './dtos/trip-block-details.dto.js';
+import { TripSummaryDto } from './dtos/trip-summary.dto.js';
 import { TRIP_BLOCK_SELECTION_TREE } from './trip-block-selection.js';
 
 interface TripLike {
@@ -43,6 +49,8 @@ interface TripLike {
     }[];
 }
 
+type ListLike = NonNullable<TripLike['tripOperationLists']>[number];
+
 /** 「次の運用」が 1 つでも設定されているか（null だけなら規則に触れない） */
 function hasNextLink(
     trips: {
@@ -56,6 +64,8 @@ function hasNextLink(
 
 @Injectable()
 export class TripBlockV3Service {
+    readonly #logger = new Logger(TripBlockV3Service.name);
+
     constructor(
         private readonly tripBlockCommand: TripBlockCommand,
         private readonly tripBlockQuery: TripBlockQuery,
@@ -63,7 +73,24 @@ export class TripBlockV3Service {
         private readonly socketSignal: SocketSignal,
         private readonly cdnInvalidation: CdnInvalidation,
         private readonly sharedCache: SharedCache,
+        private readonly calendarQuery: CalendarQuery,
+        private readonly operationQuery: OperationQuery,
+        private readonly tripSummaryQuery: TripSummaryQuery,
+        private readonly dataSource: DataSource,
     ) {}
+
+    /**
+     * 列車のまとまりの書き込みを、臨時ダイヤ・運行日例外の書き込みと同じ advisory lock の中で行う（ADR-0025）。
+     * 置き換え（replaced-trips）は列車のダイヤを付け替えるので、まとまりの書き込みと並ぶと
+     * 検めてから書くまでの間にダイヤが変わりうる。読み・検め・書きはすべて manager で行う
+     * （接続は 1 本なので、トランザクションの外の接続を待つと詰まる）。失効と合図はコミットのあと
+     */
+    #writeInLock<T>(work: (manager: EntityManager) => Promise<T>): Promise<T> {
+        return this.dataSource.transaction(async (manager) => {
+            await lockTimetableWrites(manager);
+            return work(manager);
+        });
+    }
 
     /** そのダイヤの画面の CDN キャッシュと共有キャッシュを捨てる（どちらも reject しない） */
     async #invalidateCalendars(
@@ -77,49 +104,126 @@ export class TripBlockV3Service {
     }
 
     /**
+     * 列車に張った運用のダイヤの id を引く（臨時の運用が定期の列車を持つため、運用のダイヤのキャッシュも捨てる）。
+     * コミットのあとに引くとき（manager なし）は、引けなくても書き込みは失敗させない。
+     * トランザクションの中（manager あり）では握りつぶさない。失敗した文のあとはトランザクションが使えず、
+     * 握りつぶすとコミットが黙ってロールバックになるため
+     */
+    async #linkedOperationCalendarIds(
+        trips: readonly {
+            tripOperationLists?: readonly { operationId: string }[];
+        }[],
+        manager?: EntityManager,
+    ): Promise<string[]> {
+        const operationIds = [
+            ...new Set(
+                trips.flatMap((t) =>
+                    (t.tripOperationLists ?? []).map((o) => o.operationId),
+                ),
+            ),
+        ].filter((id) => !!id);
+        if (operationIds.length === 0) return [];
+        if (manager) {
+            const found =
+                await this.operationQuery.findCalendarIdByOperationIds(
+                    { operationIds },
+                    manager,
+                );
+            return [...new Set(found.map((o) => o.calendarId))];
+        }
+        try {
+            const found =
+                await this.operationQuery.findCalendarIdByOperationIds({
+                    operationIds,
+                });
+            return [...new Set(found.map((o) => o.calendarId))];
+        } catch (e) {
+            const error = e instanceof Error ? e : new Error(String(e));
+            this.#logger.warn(
+                `列車に張った運用のダイヤの取得に失敗しました: ${error.name} ${error.message}`,
+            );
+            return [];
+        }
+    }
+
+    /**
      * 書き込む区間の「次の運用」を、そのダイヤの区間と突き合わせて検める。
      * 決まり 1 の判定は、送られた区間（運番・駅・時刻・列車のまとまり）で組み直す。
      * blockKeys は trips と同じ並びで、各列車が属するまとまりの id（新しいまとまりは仮の名前）
      */
     async #validateNextSegments(
+        manager: EntityManager,
         trips: TripLike[],
         blockKeys: string[],
         removedIds: string[] = [],
     ): Promise<void> {
         if (!hasNextLink(trips)) return;
-        const byCalendar = new Map<
-            string,
-            { trip: TripLike; block: string }[]
-        >();
-        trips.forEach((trip, i) => {
-            const lists = trip.tripOperationLists ?? [];
-            if (!trip.calendarId) {
-                if (lists.some((o) => o.nextTripOperationListId)) {
-                    throw new UseCaseError(
-                        'ダイヤのない列車には次の運用を設定できません',
-                        { reason: 'next_segment_without_calendar' },
-                    );
-                }
-                return;
+        for (const trip of trips) {
+            if (
+                !trip.calendarId &&
+                (trip.tripOperationLists ?? []).some(
+                    (o) => o.nextTripOperationListId,
+                )
+            ) {
+                throw new UseCaseError(
+                    'ダイヤのない列車には次の運用を設定できません',
+                    { reason: 'next_segment_without_calendar' },
+                );
             }
-            byCalendar.set(trip.calendarId, [
-                ...(byCalendar.get(trip.calendarId) ?? []),
-                { trip, block: blockKeys[i] },
-            ]);
+        }
+        // 運用が属するダイヤ（親から写した行は、定期の列車に臨時の運用が付く）
+        const operationIds = [
+            ...new Set(
+                trips.flatMap((t) =>
+                    (t.tripOperationLists ?? [])
+                        .map((o) => o.operationId)
+                        .filter((id): id is string => !!id),
+                ),
+            ),
+        ];
+        const operationCalendars = new Map<string, string>(
+            (operationIds.length === 0
+                ? []
+                : await this.operationQuery.findCalendarIdByOperationIds(
+                      { operationIds },
+                      manager,
+                  )
+            ).map((o) => [o.operationId, o.calendarId]),
+        );
+        // ダイヤごとに、送られた列と、その列の運用の組を束ねる
+        type Item = { trip: TripLike; block: string; lists: ListLike[] };
+        const byCalendar = new Map<string, Item[]>();
+        trips.forEach((trip, i) => {
+            const groups = new Map<string, ListLike[]>();
+            for (const o of trip.tripOperationLists ?? []) {
+                const calendarId =
+                    (o.operationId
+                        ? operationCalendars.get(o.operationId)
+                        : undefined) ?? trip.calendarId;
+                if (!calendarId) continue;
+                groups.set(calendarId, [...(groups.get(calendarId) ?? []), o]);
+            }
+            for (const [calendarId, lists] of groups) {
+                byCalendar.set(calendarId, [
+                    ...(byCalendar.get(calendarId) ?? []),
+                    { trip, block: blockKeys[i], lists },
+                ]);
+            }
         });
         for (const [calendarId, items] of byCalendar) {
             const existing =
-                await this.itinerarySegmentQuery.findManyByCalendarId({
-                    calendarId,
-                });
+                await this.itinerarySegmentQuery.findManyByCalendarId(
+                    { calendarId },
+                    manager,
+                );
             const operationNumbers = new Map(
                 existing.map((o) => [o.operationId, o.operationNumber]),
             );
             NextOperationPolicy.validate({
                 segments: existing,
                 removedIds,
-                proposed: items.flatMap(({ trip, block }) =>
-                    (trip.tripOperationLists ?? []).map((o) => {
+                proposed: items.flatMap(({ trip, block, lists }) =>
+                    lists.map((o) => {
                         const departure = trip.times?.find(
                             (x) => x.stationId === o.startStationId,
                         );
@@ -167,41 +271,116 @@ export class TripBlockV3Service {
      * （docs/adr/0010-v3-include-and-fields.md）。
      */
     async findManyByFilter(params: {
-        calendarId: string;
+        /** 定期を渡すと、その子の運休日つき（と includeSpecials なら臨時）も束ねる */
+        calendarId?: string;
+        /** 渡した id をそのまま使う（子は引かない） */
+        calendarIds?: string[];
+        includeSpecials?: boolean;
         tripDirection: number;
         include?: unknown;
         fields?: unknown;
         bypassCache?: boolean;
     }): Promise<TripBlockDetailsDto[] | Record<string, unknown>[]> {
-        const { calendarId, tripDirection, include, fields, bypassCache } =
-            params;
+        const { tripDirection, include, fields, bypassCache } = params;
         // 不正な要求はキャッシュに触らせない
         const selection = parseSelection(
             { include, fields },
             TRIP_BLOCK_SELECTION_TREE,
         );
+        const calendarIds = await this.#expandCalendarIds(params, bypassCache);
         return this.sharedCache.getOrLoad<
             TripBlockDetailsDto[] | Record<string, unknown>[]
         >({
-            namespace: 'trip-blocks',
+            namespace: 'trip-blocks-v2',
             key: [
-                calendarId,
+                calendarIds.join(','),
                 tripDirection,
                 selectionCacheKey({ include, fields }),
             ],
-            tags: calendarCacheTags([calendarId]),
+            tags: calendarCacheTags(calendarIds),
             bypass: bypassCache,
             load: () =>
                 selection
                     ? this.tripBlockQuery.findManyByFilterWithSelection(
-                          { calendarId, tripDirection },
+                          { calendarIds, tripDirection },
                           selection,
                       )
                     : this.tripBlockQuery.findManyByFilter({
-                          calendarId,
+                          calendarIds,
                           tripDirection,
                       }),
         });
+    }
+
+    /** 列車の一覧（始発と終着だけ）。定期を渡すと、その子の運休日つきも束ねる */
+    async findTripSummaries(params: {
+        calendarId: string;
+        /** 省くと上り・下りの両方 */
+        tripDirection?: number;
+        stationId?: string;
+        bypassCache?: boolean;
+    }): Promise<TripSummaryDto[]> {
+        const { calendarId, tripDirection, stationId, bypassCache } = params;
+        const calendarIds = await this.#expandCalendarIds(
+            { calendarId },
+            bypassCache,
+        );
+        return this.sharedCache.getOrLoad<TripSummaryDto[]>({
+            namespace: 'trip-summaries-v2',
+            key: [calendarIds.join(','), tripDirection ?? '', stationId ?? ''],
+            tags: calendarCacheTags(calendarIds),
+            bypass: bypassCache,
+            load: () =>
+                this.tripSummaryQuery.findManyByCalendarIds({
+                    calendarIds,
+                    tripDirection,
+                    stationId,
+                }),
+        });
+    }
+
+    /** グループ（trip block）の列車の要約。共有キャッシュには載せない */
+    async findTripSummariesByTripBlockId(
+        id: string,
+    ): Promise<TripSummaryDto[]> {
+        return this.tripSummaryQuery.findManyByTripBlockId(id);
+    }
+
+    /** 取るカレンダーの id を昇順で返す */
+    async #expandCalendarIds(
+        params: {
+            calendarId?: string;
+            calendarIds?: string[];
+            includeSpecials?: boolean;
+        },
+        bypassCache?: boolean,
+    ): Promise<string[]> {
+        const { calendarId, calendarIds, includeSpecials } = params;
+        if (calendarIds) {
+            return [...new Set(calendarIds)].sort();
+        }
+        if (!calendarId) {
+            throw new UseCaseError(
+                'calendarId か calendarIds のどちらかを指定する',
+                { reason: 'calendar_not_specified' },
+            );
+        }
+        // 子の一覧も共有キャッシュに載せる。API 2 の書き込みは親の calendar:<id> を捨てるので、子が増減すれば外れる
+        const kinds: ('special' | 'cancellable')[] = includeSpecials
+            ? ['cancellable', 'special']
+            : ['cancellable'];
+        const children = await this.sharedCache.getOrLoad<string[]>({
+            namespace: 'calendar-children',
+            key: [calendarId, kinds.join(',')],
+            tags: calendarCacheTags([calendarId]),
+            bypass: bypassCache,
+            load: () =>
+                this.calendarQuery.findChildCalendarIds({
+                    parentCalendarId: calendarId,
+                    kinds,
+                }),
+        });
+        return [...new Set([calendarId, ...children])].sort();
     }
 
     /** `include`・`fields` があれば選んだ関連・列だけを返す（docs/adr/0010-v3-include-and-fields.md） */
@@ -223,16 +402,23 @@ export class TripBlockV3Service {
     async createManyTripBlocks(
         dtos: CreateTripBlockDto[],
     ): Promise<TripBlockDetailsDto[]> {
-        await this.#validateNextSegments(
+        const result = await this.#writeInLock(async (manager) => {
+            await this.#validateNextSegments(
+                manager,
+                dtos.flatMap((o) => o.trips),
+                dtos.flatMap((o, i) => o.trips.map(() => `new-block-${i}`)),
+            );
+            const domains = TripBlocksDomainBuilder.buildFromCreateDto(dtos);
+            return this.tripBlockCommand.bulkCreate(domains, manager);
+        });
+        const linked = await this.#linkedOperationCalendarIds(
             dtos.flatMap((o) => o.trips),
-            dtos.flatMap((o, i) => o.trips.map(() => `new-block-${i}`)),
         );
-        const domains = TripBlocksDomainBuilder.buildFromCreateDto(dtos);
-        const result = await this.tripBlockCommand.bulkCreate(domains);
         await Promise.all([
-            this.#invalidateCalendars(
-                dtos.flatMap((o) => o.trips).map((t) => t.calendarId),
-            ),
+            this.#invalidateCalendars([
+                ...dtos.flatMap((o) => o.trips).map((t) => t.calendarId),
+                ...linked,
+            ]),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
         return result;
@@ -244,35 +430,56 @@ export class TripBlockV3Service {
     }): Promise<TripBlockDetailsDto> {
         const { id, dto } = params;
 
-        // 書き換え前のダイヤの画面も捨てるので、次の運用の有無にかかわらず常に読む
-        const current =
-            await this.tripBlockQuery.findOneTripBlockByTripBlockId(id);
-        const sentIds = new Set(
-            dto.trips.flatMap((t) =>
-                (t.tripOperationLists ?? []).map((o) => o.id),
-            ),
+        const { current, oldLinked, result } = await this.#writeInLock(
+            async (manager) => {
+                // 書き換え前のダイヤの画面も捨てるので、次の運用の有無にかかわらず常に読む
+                const current =
+                    await this.tripBlockQuery.findOneTripBlockByTripBlockId(
+                        id,
+                        manager,
+                    );
+                assertTripCalendarsUnchanged(current?.trips ?? [], dto.trips);
+                const sentIds = new Set(
+                    dto.trips.flatMap((t) =>
+                        (t.tripOperationLists ?? []).map((o) => o.id),
+                    ),
+                );
+                const removedIds = hasNextLink(dto.trips)
+                    ? (current?.trips ?? [])
+                          .flatMap((t) => t.tripOperationLists ?? [])
+                          .map((o) => o.id)
+                          .filter((x) => !sentIds.has(x))
+                    : [];
+                await this.#validateNextSegments(
+                    manager,
+                    dto.trips,
+                    dto.trips.map(() => id),
+                    removedIds,
+                );
+                // 書き換える前の運用のダイヤ（張り替えで消える結び付きの分）
+                const oldLinked = await this.#linkedOperationCalendarIds(
+                    current?.trips ?? [],
+                    manager,
+                );
+                const domain = TripBlockDomainBuilder.buildFromReplaceDto({
+                    ...dto,
+                    id,
+                });
+                const result =
+                    await this.tripBlockCommand.replaceOneTripBlockByDomain(
+                        domain,
+                        manager,
+                    );
+                return { current, oldLinked, result };
+            },
         );
-        const removedIds = hasNextLink(dto.trips)
-            ? (current?.trips ?? [])
-                  .flatMap((t) => t.tripOperationLists ?? [])
-                  .map((o) => o.id)
-                  .filter((x) => !sentIds.has(x))
-            : [];
-        await this.#validateNextSegments(
-            dto.trips,
-            dto.trips.map(() => id),
-            removedIds,
-        );
-        const domain = TripBlockDomainBuilder.buildFromReplaceDto({
-            ...dto,
-            id,
-        });
-        const result =
-            await this.tripBlockCommand.replaceOneTripBlockByDomain(domain);
+        const newLinked = await this.#linkedOperationCalendarIds(dto.trips);
         await Promise.all([
             this.#invalidateCalendars([
                 ...(current?.trips ?? []).map((t) => t.calendarId),
                 ...dto.trips.map((t) => t.calendarId),
+                ...oldLinked,
+                ...newLinked,
             ]),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
@@ -285,45 +492,79 @@ export class TripBlockV3Service {
     }): Promise<TripBlockDetailsDto | null> {
         const { id, dto } = params;
 
-        const tripBlockDto = {
-            from: await this.tripBlockQuery.findOneTripBlockByTripId(
-                dto.tripId,
-            ),
-            to: await this.tripBlockQuery.findOneTripBlockByTripBlockId(id),
-        };
+        const { tripBlockDto, result } = await this.#writeInLock(
+            async (manager) => {
+                const tripBlockDto = {
+                    from: await this.tripBlockQuery.findOneTripBlockByTripId(
+                        dto.tripId,
+                        manager,
+                    ),
+                    to: await this.tripBlockQuery.findOneTripBlockByTripBlockId(
+                        id,
+                        manager,
+                    ),
+                };
 
-        if (!tripBlockDto.from || !tripBlockDto.to) {
-            throw new NotFoundException('Either TripBlock is not found.');
-        }
+                if (!tripBlockDto.from || !tripBlockDto.to) {
+                    throw new NotFoundException(
+                        'Either TripBlock is not found.',
+                    );
+                }
 
-        const tripBlock = {
-            from: TripBlockDomainBuilder.buildFromDetailsDto(tripBlockDto.from),
-            to: TripBlockDomainBuilder.buildFromDetailsDto(tripBlockDto.to),
-        };
+                const tripBlock = {
+                    from: TripBlockDomainBuilder.buildFromDetailsDto(
+                        tripBlockDto.from,
+                    ),
+                    to: TripBlockDomainBuilder.buildFromDetailsDto(
+                        tripBlockDto.to,
+                    ),
+                };
 
-        // from は dto.tripId の列車を含む block として引いているので、列車は必ずある
-        const trip = tripBlock.from.getTripByTripId(dto.tripId)!;
+                // from は dto.tripId の列車を含む block として引いているので、列車は必ずある
+                const trip = tripBlock.from.getTripByTripId(dto.tripId)!;
 
-        tripBlock.from.removeTrip(trip);
-        tripBlock.to.addTrip(trip);
+                tripBlock.from.removeTrip(trip);
+                tripBlock.to.addTrip(trip);
 
-        await this.tripBlockCommand.replaceOneTripBlockByDomain(tripBlock.to);
+                await this.tripBlockCommand.replaceOneTripBlockByDomain(
+                    tripBlock.to,
+                    manager,
+                );
 
-        const result = await this.tripBlockQuery.findOneById({ id });
+                const result = await this.tripBlockQuery.findOneById(
+                    { id },
+                    manager,
+                );
 
-        if (tripBlock.from.isTripEmpty()) {
-            await this.tripBlockCommand.deleteOneTripBlockByDomain(
-                tripBlock.from,
-            );
-        }
+                if (tripBlock.from.isTripEmpty()) {
+                    await this.tripBlockCommand.deleteOneTripBlockByDomain(
+                        tripBlock.from,
+                        manager,
+                    );
+                }
+                return {
+                    tripBlockDto: {
+                        from: tripBlockDto.from,
+                        to: tripBlockDto.to,
+                    },
+                    result,
+                };
+            },
+        );
 
+        // 列車を移すだけで運用の結び付きは変わらないので、コミットのあとに引く
+        const linked = await this.#linkedOperationCalendarIds([
+            ...(tripBlockDto.from.trips ?? []),
+            ...(tripBlockDto.to.trips ?? []),
+        ]);
         await Promise.all([
-            this.#invalidateCalendars(
-                [
+            this.#invalidateCalendars([
+                ...[
                     ...(tripBlockDto.from.trips ?? []),
                     ...(tripBlockDto.to.trips ?? []),
                 ].map((t) => t.calendarId),
-            ),
+                ...linked,
+            ]),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
         return result;
@@ -335,58 +576,95 @@ export class TripBlockV3Service {
     }): Promise<TripBlockDetailsDto | null> {
         const { id, dto } = params;
 
-        const tripBlockDto =
-            await this.tripBlockQuery.findOneTripBlockByTripBlockId(id);
+        const { tripBlockDto, result } = await this.#writeInLock(
+            async (manager) => {
+                const tripBlockDto =
+                    await this.tripBlockQuery.findOneTripBlockByTripBlockId(
+                        id,
+                        manager,
+                    );
 
-        if (!tripBlockDto) {
-            throw new NotFoundException('TripBlock is not found.');
-        }
+                if (!tripBlockDto) {
+                    throw new NotFoundException('TripBlock is not found.');
+                }
 
-        const tripBlock =
-            TripBlockDomainBuilder.buildFromDetailsDto(tripBlockDto);
+                const tripBlock =
+                    TripBlockDomainBuilder.buildFromDetailsDto(tripBlockDto);
 
-        const trip = tripBlock.getTripByTripId(dto.tripId);
+                const trip = tripBlock.getTripByTripId(dto.tripId);
 
-        if (!trip) {
-            throw new NotFoundException('Trip is not include this TripBlock.');
-        }
+                if (!trip) {
+                    throw new NotFoundException(
+                        'Trip is not include this TripBlock.',
+                    );
+                }
 
-        tripBlock.removeTrip(trip);
+                tripBlock.removeTrip(trip);
 
-        const replaceSpecifiedTripBlock = async () => {
-            await this.tripBlockCommand.replaceOneTripBlockByDomain(tripBlock);
-        };
+                if (dto.holdAsAnotherTripBlock) {
+                    const emptyTripBlock = TripBlock.create({
+                        trips: Trips.create([]),
+                    });
+                    emptyTripBlock.addTrip(trip);
+                    await this.tripBlockCommand.replaceOneTripBlockByDomain(
+                        emptyTripBlock,
+                        manager,
+                    );
+                } else {
+                    await this.tripBlockCommand.replaceOneTripBlockByDomain(
+                        tripBlock,
+                        manager,
+                    );
+                }
 
-        const replaceAsAnotherTripBlock = async () => {
-            const emptyTripBlock = TripBlock.create({
-                trips: Trips.create([]),
-            });
+                const result = await this.tripBlockQuery.findOneById(
+                    { id },
+                    manager,
+                );
 
-            emptyTripBlock.addTrip(trip);
+                if (tripBlock.isTripEmpty()) {
+                    await this.tripBlockCommand.deleteOneTripBlockByDomain(
+                        tripBlock,
+                        manager,
+                    );
+                }
+                return { tripBlockDto, result };
+            },
+        );
 
-            await this.tripBlockCommand.replaceOneTripBlockByDomain(
-                emptyTripBlock,
-            );
-        };
-
-        if (dto.holdAsAnotherTripBlock) {
-            await replaceAsAnotherTripBlock();
-        } else {
-            await replaceSpecifiedTripBlock();
-        }
-
-        const result = await this.tripBlockQuery.findOneById({ id });
-
-        if (tripBlock.isTripEmpty()) {
-            await this.tripBlockCommand.deleteOneTripBlockByDomain(tripBlock);
-        }
-
+        // 列車を外すだけで運用の結び付きは変わらないので、コミットのあとに引く
+        const linked = await this.#linkedOperationCalendarIds(
+            tripBlockDto.trips ?? [],
+        );
         await Promise.all([
-            this.#invalidateCalendars(
-                (tripBlockDto.trips ?? []).map((t) => t.calendarId),
-            ),
+            this.#invalidateCalendars([
+                ...(tripBlockDto.trips ?? []).map((t) => t.calendarId),
+                ...linked,
+            ]),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
         return result;
+    }
+}
+
+/**
+ * まとまりの書き換えでは、もとからある列車のダイヤを変えさせない。
+ * 運休日つきへ移した列車（置き換え）は、編集画面が開いたダイヤの id で送ると黙って親の定期に戻っていた。
+ * ダイヤを移すのは置き換えの口（replaced-trips）だけで、ここで変える正しい使い道は無い。
+ * 新しく足す列車（id なし）は、送られたダイヤで書く。
+ */
+function assertTripCalendarsUnchanged(
+    current: readonly { id: string; calendarId: string | null }[],
+    sent: readonly { id?: string; calendarId?: string | null }[],
+): void {
+    const calendarOf = new Map(current.map((t) => [t.id, t.calendarId]));
+    for (const trip of sent) {
+        if (!trip.id || !calendarOf.has(trip.id)) continue;
+        if (calendarOf.get(trip.id) !== (trip.calendarId ?? null)) {
+            throw new UseCaseError(
+                'まとまりの書き換えでは、列車のダイヤは変えられません',
+                { reason: 'trip_calendar_changed', tripId: trip.id },
+            );
+        }
     }
 }

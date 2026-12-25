@@ -4,8 +4,9 @@ import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import { getBaseDate } from '../../../core/utils/datetime.js';
 import { parseSelection } from '../../../core/utils/selection/parse-selection.js';
 import { serializeSelection } from '../../../core/utils/selection/serialize-selection.js';
-import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
+import { DailyTimetableReader } from '../../calendar/usecase/daily-timetable.reader.js';
 import { VehicleItineraryReadModel } from '../../operation/usecase/read-models/vehicle-itinerary.read-model.js';
+import { DaySegmentFilter } from '../../operation/usecase/day-segment.filter.js';
 import { ItinerarySegmentReader } from '../../operation/usecase/itinerary-segment.reader.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
 import {
@@ -32,9 +33,10 @@ export class OperationSightingV3ListService {
     constructor(
         private readonly operationSightingQuery: OperationSightingQuery,
         private readonly operationSightingAuthorQuery: OperationSightingAuthorQuery,
-        private readonly calendarQuery: CalendarQuery,
+        private readonly dailyTimetableReader: DailyTimetableReader,
         private readonly operationQuery: OperationQuery,
         private readonly itinerarySegmentReader: ItinerarySegmentReader,
+        private readonly daySegmentFilter: DaySegmentFilter,
     ) {}
 
     /** 投稿者（利用者）ごとの目撃を created_at の新しい順に。無効化したものも含む */
@@ -149,6 +151,7 @@ export class OperationSightingV3ListService {
         includeInvalidated?: boolean;
         includeCarriedOver?: boolean;
         formationNumber?: string;
+        operationNumber?: string;
         include?: unknown;
         fields?: unknown;
     }): Promise<OperationSightingDetailsDto[] | Record<string, unknown>[]> {
@@ -168,6 +171,7 @@ export class OperationSightingV3ListService {
         includeInvalidated?: boolean;
         includeCarriedOver?: boolean;
         formationNumber?: string;
+        operationNumber?: string;
     }): Promise<OperationSightingDetailsDto[]> {
         const {
             start,
@@ -175,6 +179,7 @@ export class OperationSightingV3ListService {
             includeInvalidated = false,
             includeCarriedOver = false,
             formationNumber,
+            operationNumber,
         } = params;
 
         const direct =
@@ -183,6 +188,7 @@ export class OperationSightingV3ListService {
                 end,
                 includeInvalidated,
                 formationNumber,
+                operationNumber,
             });
         if (!includeCarriedOver) return direct;
 
@@ -216,7 +222,7 @@ export class OperationSightingV3ListService {
         >();
         const operationCache = new Map<
             string,
-            ReturnType<OperationQuery['findManyByCalendarId']>
+            ReturnType<OperationQuery['findManyByCalendarIds']>
         >();
         const carried: OperationSightingDetailsDto[] = [];
         // 鉄道日 → その日の引き継ぎと運用（並べる位置を出すのに使う）
@@ -225,50 +231,60 @@ export class OperationSightingV3ListService {
             {
                 carry: SightingCarryOver;
                 operations: Awaited<
-                    ReturnType<OperationQuery['findManyByCalendarId']>
+                    ReturnType<OperationQuery['findManyByCalendarIds']>
                 >;
             }
         >();
         for (const [day, sightings] of byDay) {
-            const calendar = await this.calendarQuery.findOneBySpecificDate({
-                date: day,
-            });
-            if (!calendar) continue;
-            if (!itineraryCache.has(calendar.id)) {
+            const daily = await this.dailyTimetableReader.resolve(day);
+            if (!daily || daily.operationCalendarIds.length === 0) continue;
+            const calendarIds = daily.operationCalendarIds;
+            const key = [...calendarIds].sort().join(',');
+            // 区間は daySegmentFilter がその日の臨時ダイヤで絞るので、臨時ダイヤもキーに入れる。
+            // 運用のダイヤだけをキーにすると、運用を持たない臨時の日と普通の日が同じ区間を使い回していた
+            const itineraryKey = `${key}|${[...(daily.specialCalendarIds ?? [])].sort().join(',')}`;
+            if (!itineraryCache.has(itineraryKey)) {
                 itineraryCache.set(
-                    calendar.id,
+                    itineraryKey,
                     this.itinerarySegmentReader
-                        .findManyByCalendarId({ calendarId: calendar.id })
+                        .findManyByCalendarIds({ calendarIds })
+                        .then((segments) =>
+                            this.daySegmentFilter.apply(segments, daily),
+                        )
                         .then((segments) =>
                             VehicleItineraryReadModel.create(segments),
                         ),
                 );
             }
-            if (!operationCache.has(calendar.id)) {
+            if (!operationCache.has(key)) {
                 operationCache.set(
-                    calendar.id,
-                    this.operationQuery.findManyByCalendarId({
-                        calendarId: calendar.id,
-                    }),
+                    key,
+                    this.operationQuery.findManyByCalendarIds({ calendarIds }),
                 );
             }
             const carry = SightingCarryOver.create(
-                await itineraryCache.get(calendar.id)!,
+                await itineraryCache.get(itineraryKey)!,
             );
-            const operations = await operationCache.get(calendar.id)!;
+            const operations = await operationCache.get(key)!;
             dayContext.set(day, { carry, operations });
             carried.push(...carry.buildCarried({ sightings, operations }));
         }
 
         // 同じ行程の中は受け持つ順（18K → 17K → 18K）、行程をまたぐときは目撃の順に並べる。
         // キーは [鉄道日の始まり + その編成がその行程で最初に目撃された秒, 枠の始まりの秒]
+        const operationNumberOf = (
+            o: OperationSightingDetailsDto,
+            day: string,
+        ): string | undefined =>
+            dayContext
+                .get(day)
+                ?.operations.find((p) => p.operationId === o.operationId)
+                ?.operationNumber;
         const orderOf = (o: OperationSightingDetailsDto): [number, number] => {
             const base = getBaseDate(dayjs(o.sightingTime));
             const day = base.format(format);
             const context = dayContext.get(day);
-            const operationNumber = context?.operations.find(
-                (p) => p.operationId === o.operationId,
-            )?.operationNumber;
+            const operationNumber = operationNumberOf(o, day);
             if (!context || !operationNumber) {
                 const time = dayjs(o.sightingTime).valueOf();
                 return [time, time];
@@ -280,13 +296,22 @@ export class OperationSightingV3ListService {
             );
             return [base.add(entered, 'second').valueOf(), start];
         };
-        // 直接の目撃は query で絞り済み。材料は全編成から組むので、写しはここで編成番号で絞る
-        const carriedOfFormation =
-            formationNumber === undefined
-                ? carried
-                : carried.filter(
-                      (o) => o.formation?.formationNumber === formationNumber,
-                  );
+        // 直接の目撃は query で絞り済み。材料は全編成・全運用から組むので、写しはここで絞る
+        // その日のダイヤが決まらず番号を引けない写しは、operationNumber を渡すと落ちる
+        const carriedOfFormation = carried
+            .filter(
+                (o) =>
+                    formationNumber === undefined ||
+                    o.formation?.formationNumber === formationNumber,
+            )
+            .filter(
+                (o) =>
+                    operationNumber === undefined ||
+                    operationNumberOf(
+                        o,
+                        getBaseDate(dayjs(o.sightingTime)).format(format),
+                    ) === operationNumber,
+            );
         return [...direct, ...carriedOfFormation]
             .map((o) => ({ o, order: orderOf(o) }))
             .sort(

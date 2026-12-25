@@ -7,6 +7,30 @@ import { OperationModel } from '../../infrastructure/models/operation.model.js';
 import { OperationCurrentPositionDto } from '../dtos/operation-current-position.dto.js';
 
 /**
+ * 検索時刻の運行日（YYYY-MM-DD）。4 時より前は前日。searchTime が無ければ今。
+ * 現在位置の計算と、その日の臨時の決まりでの絞り込みが同じ日付を使う。
+ */
+export function serviceDateOfSearchTime(
+    searchTime: string | undefined,
+): string {
+    const instance = searchTime ? dayjs(searchTime) : dayjs();
+    return instance
+        .subtract(instance.hour() < 4 ? 1 : 0, 'day')
+        .format('YYYY-MM-DD');
+}
+
+/** `HH:mm` か `HH:mm:ss` を、その日の 0 時からのミリ秒にする。読めなければ NaN */
+function timeOfDayMs(time: string | null): number {
+    const match = /^(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/.exec(time ?? '');
+    if (!match) return Number.NaN;
+    const [, hours, minutes, seconds] = match;
+    return (
+        ((Number(hours) * 60 + Number(minutes)) * 60 + Number(seconds ?? 0)) *
+        1000
+    );
+}
+
+/**
  * 運用の現在位置（検索時刻に対して、前の列車・走行中の列車・次の列車のどれか）を決める。
  * 入力は `tripOperationLists`（trip・startTime・endTime 付き、出発 → 到着の時刻順）を持つ運用の model。
  */
@@ -30,34 +54,58 @@ export function buildOperationCurrentPosition(
         });
     }
 
-    const searchTimeInstance = searchTime ? dayjs(searchTime) : dayjs();
-    const dateStr = searchTimeInstance.format('YYYY-MM-DD');
-    // 日数・時刻が null の列は、日数を 0 として扱い、時刻は不正な日時になる（比較はどれも成り立たない）
+    const searchTimeInstance = (
+        searchTime ? dayjs(searchTime) : dayjs()
+    ).valueOf();
+    // 4 時より前は前日の運行日（serviceDateOfSearchTime）
+    const dateStr = serviceDateOfSearchTime(searchTime);
+    // 時刻はミリ秒の数にして比べる。dayjs の書式つきの読み取りは重く、運用の数×列車の数だけ繰り返すと
+    // 現在位置の口の時間の多くを占めていた。日の始まり（日数ごと）と、列車ごとの時刻は 1 回だけ計算して覚える。
+    // 日数・時刻が null の列は、日数を 0 として扱い、時刻は NaN になる（比較はどれも成り立たない）
+    const dayStarts = new Map<number, number>();
+    const dayStartOf = (days: number) => {
+        let start = dayStarts.get(days);
+        if (start === undefined) {
+            start = dayjs(dateStr)
+                .add(days - 1, 'day')
+                .valueOf();
+            dayStarts.set(days, start);
+        }
+        return start;
+    };
     const targetTimeInstance = (days: number | null, time: string | null) =>
-        dayjs(`${dateStr} ${time}`, 'YYYY-MM-DD HH:mm:ss')
-            .subtract(searchTimeInstance.hour() < 4 ? 1 : 0, 'day')
-            .add((days ?? 0) - 1, 'day');
+        dayStartOf(days ?? 0) + timeOfDayMs(time);
+    const departures = new Map<TripOperationListModel, number>();
+    const arrivals = new Map<TripOperationListModel, number>();
     const departureOf = (item: TripOperationListModel) => {
+        const known = departures.get(item);
+        if (known !== undefined) return known;
         if (!item.startTime) {
             throw new UnexpectedError('運用の列車に出発の時刻が結合できない', {
                 tripOperationListId: item.id,
             });
         }
-        return targetTimeInstance(
+        const value = targetTimeInstance(
             item.startTime.departureDays,
             item.startTime.departureTime,
         );
+        departures.set(item, value);
+        return value;
     };
     const arrivalOf = (item: TripOperationListModel) => {
+        const known = arrivals.get(item);
+        if (known !== undefined) return known;
         if (!item.endTime) {
             throw new UnexpectedError('運用の列車に到着の時刻が結合できない', {
                 tripOperationListId: item.id,
             });
         }
-        return targetTimeInstance(
+        const value = targetTimeInstance(
             item.endTime.arrivalDays,
             item.endTime.arrivalTime,
         );
+        arrivals.set(item, value);
+        return value;
     };
 
     // 検索日時が0番目の列車の発車時刻よりも前の場合

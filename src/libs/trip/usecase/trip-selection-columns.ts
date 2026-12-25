@@ -11,7 +11,6 @@ export const TRIP_COLUMNS = columnsOf(
     'depotIn',
     'depotOut',
     'calendarId',
-    'extraCalendarId',
     'createdAt',
     'updatedAt',
 );
