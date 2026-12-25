@@ -52,7 +52,7 @@
 6. **`POST /v3/calendar-dates` と `DELETE /v3/calendar-dates/:id` は消した。** `GET /v3/calendar-dates` は残す。client はこの書き込みの口を呼んでいない。定期の日付は決定 4 の口で書く。これで ADR-0025 決定 6 の「`/calendar-dates` の書き込みは、臨時と運休日つきには 422、定期には `TimetablePolicy` を通す」は置き換わった。
     - 臨時の `PATCH /v3/calendars/:id` の `operatingDates` は、この PR では残した。client の臨時ダイヤの画面を決定 4 の口に移して出したあと、別の PR で外す。先に外すと、出し替えの間に古い client が送った `operatingDates` が ValidationPipe の whitelist でエラーにならずに捨てられ、運転日が変わらないまま 200 が返るためである。外したときは、この ADR に 1 行足す。
 7. **権限は「ダイヤは manager、運用と列車は editor も」に分ける。** 2026-12-18 にユーザーが決めた。
-    - manager だけ: 改正、日付、臨時ダイヤの作成・編集・削除（`POST /v3/calendars`・`PATCH`・`DELETE /v3/calendars/:id`）、差し替える列車（`PUT …/replaced-trips`）。
+    - manager だけ: 改正、日付、臨時ダイヤの作成・編集・削除（`POST /v3/calendars`・`PATCH`・`DELETE /v3/calendars/:id`）、差し替える列車（`PUT …/replaced-trips`）。差し替える列車は、2026-12-25 に editor にも開けた（ADR-0034）。
     - editor も可: 運用番号の足し消し、親の運用を写す `copy-from-parent`、列車の入力。
 8. **改正の作成・移動・取り消しのとき、子の臨時の期間を親から計算し直す。** 臨時の期間は、親を渡して更新したときにだけ計算し直される。そのため、親の終わりの日を変えても臨時の期間は古いままだった。改正の 3 つの口で、今の親を渡して計算し直す。ADR-0025 では、定期ダイヤの期間を SQL で変えても、臨時の期間は追って変わらなかった。改正の口では追って変わるようにした。
     - 改正をまたぐ臨時があると、改正は 422 で断られる。先に改正を作り、改正後の定期を親にして臨時を作る順にする。親を自動で足す仕組みは作らない（2026-12-18 にユーザーが決めた）。
