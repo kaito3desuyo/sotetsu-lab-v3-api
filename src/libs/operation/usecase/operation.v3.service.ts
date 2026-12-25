@@ -209,12 +209,14 @@ export class OperationV3Service {
         const specialIds =
             await this.specialDayReader.findSpecialCalendarIds(tripCalendarIds);
 
+        // 決まりは 1 回だけ選ぶ（臨時の日に運用ごとに臨時ダイヤを読み直さない）
+        const rule = await this.daySegmentFilter.resolveRule(daily);
         const result: OperationModel[] = [];
         for (const model of models) {
             const lists = model.tripOperationLists ?? [];
-            const kept = await this.daySegmentFilter.applyTo(
+            const kept = this.daySegmentFilter.applyRule(
                 lists,
-                daily,
+                rule,
                 (item): ItinerarySegment => ({
                     id: item.id,
                     tripId: item.tripId,
