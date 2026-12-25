@@ -132,7 +132,7 @@ npm run deploy               # Serverless Framework でデプロイ
 ### エラーハンドリング
 - ドメイン層のエラーは `UseCaseError` を使用
 - グローバル `UseCaseErrorFilter` が HTTP レスポンスに変換
-- エラーコンテキスト付きで返却される
+- 応答は `message`・`statusCode` と、context に文字列の `reason` があればそれだけ（ほかの context はログにだけ出す）。client が 422 を見分けたいときは `reason` を付ける
 - データ不整合（null 不可フィールドが null になるなど）は `UnexpectedError` を throw → `UnexpectedErrorFilter` が HTTP 500 を返す
 
 ### DB アクセスパターン
