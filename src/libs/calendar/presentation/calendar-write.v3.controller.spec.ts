@@ -123,7 +123,6 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
             'post',
             'patch',
             'delete',
-            'putReplacedTrips',
             'postRevision',
             'patchRevision',
             'deleteRevision',
@@ -135,13 +134,14 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         }
     });
 
-    it('運用を書く口は @RBAC(EDITOR, MANAGER)', () => {
+    it('運用と置き換える列車を書く口は @RBAC(EDITOR, MANAGER)', () => {
         const reflector = new Reflector();
         for (const m of [
             'postOperations',
             'deleteOperation',
             'putOperations',
             'postCopyFromParent',
+            'putReplacedTrips',
         ] as const) {
             expect(
                 reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),

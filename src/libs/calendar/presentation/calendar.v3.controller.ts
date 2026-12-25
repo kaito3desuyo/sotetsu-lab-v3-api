@@ -213,8 +213,9 @@ export class CalendarV3Controller {
         await this.specialTimetableV3Service.deleteOneById(param.id);
     }
 
+    /** 置き換える列車は、臨時の列車を入れる editor も指定する（ADR-0034） */
     @Put('/:id/replaced-trips')
-    @RBAC(Role.MANAGER)
+    @RBAC(Role.EDITOR, Role.MANAGER)
     @HttpCode(HttpStatus.OK)
     async putReplacedTrips(
         @Param() param: CalendarIdParam,
