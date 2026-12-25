@@ -18,6 +18,7 @@ describe('CalendarV3Service - fields', () => {
         findOneBySpecificDate: vi.fn(),
         findManyActiveBySpecificDate: vi.fn(),
         findKindById: vi.fn(),
+        findOneSpecialDaySource: vi.fn(),
         findManyRegular: vi.fn(),
         findHolidaySources: vi.fn(),
     };
@@ -58,6 +59,31 @@ describe('CalendarV3Service - fields', () => {
             operatingDates: ['2027-03-20'],
             replacedTripIds: [],
         });
+    });
+
+    it('1 件: 運休日つきなら kind=cancellable と親のダイヤを足す（編集画面が親の運用を出すのに使う）', async () => {
+        query.findKindById.mockResolvedValue('cancellable');
+        query.findOneSpecialDaySource.mockResolvedValue({
+            id: 'c1',
+            kind: 'cancellable',
+            parentCalendarIds: ['p1'],
+            operationMode: null,
+            cancelledCalendarIds: [],
+        });
+        const result = await service.findOne({ id: 'c1' });
+        expect(result).toEqual({
+            ...calendar,
+            kind: 'cancellable',
+            parentCalendarIds: ['p1'],
+        });
+        expect(query.findOneSpecialDaySource).toHaveBeenCalledWith({
+            id: 'c1',
+        });
+    });
+
+    it('1 件: 定期なら親は読まない', async () => {
+        await service.findOne({ id: 'c1' });
+        expect(query.findOneSpecialDaySource).not.toHaveBeenCalled();
     });
 
     it('1 件: fields があれば kind は足さない', async () => {

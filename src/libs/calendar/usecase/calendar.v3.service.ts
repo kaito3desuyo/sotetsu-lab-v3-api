@@ -14,7 +14,10 @@ import { CalendarDetailsDto } from './dtos/calendar-details.dto.js';
 import type { RegularTimetableDto } from './dtos/regular-timetable.dto.js';
 import type { SpecialTimetableDetailsDto } from './dtos/special-timetable-details.dto.js';
 
-/** `GET /:id` の応答。種類（kind）を足し、臨時なら臨時ダイヤの詳細も足す（足すだけで、既存の項目は変えない） */
+/**
+ * `GET /:id` の応答。種類（kind）を足し、臨時なら臨時ダイヤの詳細も足す。運休日つきなら親のダイヤ
+ * （parentCalendarIds）だけを足す（足すだけで、既存の項目は変えない）
+ */
 export type CalendarWithKindDto = CalendarDetailsDto & {
     kind: CalendarKind;
 } & Partial<
@@ -86,6 +89,17 @@ export class CalendarV3Service {
             };
         }
         const kind = await this.calendarQuery.findKindById({ id });
+        // 運休日つきは親（運休させる元の定期）も返す。client の列車の編集画面は、親の運用を選択肢に出す
+        if (kind === 'cancellable') {
+            const source = await this.calendarQuery.findOneSpecialDaySource({
+                id,
+            });
+            return {
+                ...result,
+                kind,
+                parentCalendarIds: source.parentCalendarIds,
+            };
+        }
         return { ...result, kind };
     }
 
