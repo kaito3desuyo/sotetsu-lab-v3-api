@@ -338,6 +338,7 @@ export class OperationV3Service {
             // 運用のダイヤがその日に走らなければ、asSpecial の今の 422 と同じにする
             if (!daily?.operationCalendarIds.includes(row.calendarId)) {
                 throw new UseCaseError('運用がその日の運用ではありません', {
+                    reason: 'operation_not_on_date',
                     operationId,
                     date,
                 });
