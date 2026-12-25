@@ -657,6 +657,52 @@ describe('OperationSightingV3ListService - findManyBySpecificPeriod includeCarri
             1,
         );
     });
+
+    it('運用のダイヤが同じでも、臨時ダイヤの違う日は区間をその日の臨時で絞り直す', async () => {
+        const nextDay = {
+            ...(sighting('b', '11K', '10701', '07:00') as object),
+            sightingTime: dayjs('2026-10-13 07:00').toDate(),
+        } as never;
+        // 推定の材料（findManyBySightingTimeRange）に 2 日分の目撃を入れる
+        mockOperationSightingQuery.findManyBySightingTimeRange.mockResolvedValue(
+            [...direct, nextDay],
+        );
+        const base = {
+            regulars: [
+                { id: 'cal-1', startDate: '2026-01-01', kind: 'regular' },
+            ],
+            operationCalendarIds: ['cal-1'],
+        };
+        mockDaily.resolve.mockImplementation(async (day: string) =>
+            day === '2026-10-12'
+                ? {
+                      ...base,
+                      date: day,
+                      tripCalendarIds: ['cal-1'],
+                      specialCalendarIds: [],
+                  }
+                : {
+                      ...base,
+                      date: day,
+                      tripCalendarIds: ['cal-1', 'sp-1'],
+                      specialCalendarIds: ['sp-1'],
+                  },
+        );
+        await service.findManyBySpecificPeriod({
+            start: '2026-10-12',
+            end: '2026-10-13',
+            includeCarriedOver: true,
+        });
+        expect(mockDaySegmentFilter.apply).toHaveBeenCalledTimes(2);
+        expect(mockDaySegmentFilter.apply).toHaveBeenLastCalledWith(
+            expect.anything(),
+            expect.objectContaining({ specialCalendarIds: ['sp-1'] }),
+        );
+        // 運用は臨時に左右されないので、運用のダイヤが同じなら 1 回だけ引く
+        expect(mockOperationQuery.findManyByCalendarIds).toHaveBeenCalledTimes(
+            1,
+        );
+    });
 });
 
 describe('OperationSightingV3ListService - 投稿者ごとの一覧・投稿者・新着', () => {
