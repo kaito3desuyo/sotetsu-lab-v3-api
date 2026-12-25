@@ -40,5 +40,5 @@
 
 ## 残したこと
 
-- `PUT /v3/calendars/:id/operations`（運用の番号を一覧どおりにする）も、読んでから送るまでの間は同じ形の穴がある。今回は直していない。
+- `PUT /v3/calendars/:id/operations`（運用の番号を一覧どおりにする）にも同じ形の穴があった。省ける `expectedOperationNumbers`（読んだときの運用番号の全部）を足し、今の番号と違えば 409 で断るようにした（2026-12-25）。
 - CLI の列車のコピー（`TripBlockCliService` の `bulkCreate`）はロックを取らない。人が手で流す口で、HTTP の書き込みと並ぶことはまず無いので、そのままにした。
