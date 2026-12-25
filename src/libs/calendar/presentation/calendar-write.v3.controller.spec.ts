@@ -395,10 +395,11 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
             .put(`/${ID}/operations`)
             .send({ operationNumbers: ['91K', '92K'] });
         expect(res.status).toBe(204);
-        expect(operationsService.replaceOperations).toHaveBeenCalledWith(ID, [
-            '91K',
-            '92K',
-        ]);
+        expect(operationsService.replaceOperations).toHaveBeenCalledWith(
+            ID,
+            ['91K', '92K'],
+            undefined,
+        );
         const empty = await request(app.getHttpServer())
             .put(`/${ID}/operations`)
             .send({ operationNumbers: [] });
@@ -421,6 +422,35 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
             const ng = await request(app.getHttpServer())
                 .put(`/${ID}/operations`)
                 .send(body);
+            expect(ng.status).toBe(status);
+        }
+        expect(operationsService.replaceOperations).not.toHaveBeenCalled();
+    });
+
+    it('PUT /:id/operations は読んだときの番号（expectedOperationNumbers）も渡し、形が違えば断る', async () => {
+        const res = await request(app.getHttpServer())
+            .put(`/${ID}/operations`)
+            .send({
+                operationNumbers: ['91K'],
+                expectedOperationNumbers: ['91K', '92K'],
+            });
+        expect(res.status).toBe(204);
+        expect(operationsService.replaceOperations).toHaveBeenCalledWith(
+            ID,
+            ['91K'],
+            ['91K', '92K'],
+        );
+        operationsService.replaceOperations.mockClear();
+        for (const expectedOperationNumbers of [
+            'x',
+            [1],
+            [''],
+            ['a b'],
+            Array.from({ length: 501 }, (_, i) => `${i}`),
+        ]) {
+            const ng = await request(app.getHttpServer())
+                .put(`/${ID}/operations`)
+                .send({ operationNumbers: [], expectedOperationNumbers });
             expect(ng.status).toBe(status);
         }
         expect(operationsService.replaceOperations).not.toHaveBeenCalled();

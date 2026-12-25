@@ -259,7 +259,10 @@ export class CalendarV3Controller {
         ]);
     }
 
-    /** 運用の番号を、渡した一覧どおりにする（1 つでも断れば何も書かない） */
+    /**
+     * 運用の番号を、渡した一覧どおりにする（1 つでも断れば何も書かない）。
+     * expectedOperationNumbers が今の番号と違えば 409
+     */
     @Put('/:id/operations')
     @RBAC(Role.EDITOR, Role.MANAGER)
     @HttpCode(HttpStatus.NO_CONTENT)
@@ -270,6 +273,7 @@ export class CalendarV3Controller {
         await this.timetableOperationsV3Service.replaceOperations(
             param.id,
             body.operationNumbers,
+            body.expectedOperationNumbers,
         );
     }
 
