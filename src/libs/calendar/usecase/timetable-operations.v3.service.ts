@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+    ConflictException,
+    Injectable,
+    NotFoundException,
+} from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { OperationsDtoBuilder } from '../../operation/infrastructure/builders/operation.dto.builder.js';
@@ -117,6 +121,7 @@ export class TimetableOperationsV3Service {
     async replaceOperations(
         calendarId: string,
         operationNumbers: string[],
+        expectedOperationNumbers?: string[],
     ): Promise<void> {
         const changes = await this.dataSource.transaction(async (manager) => {
             const { calendar, snapshot } = await this.#lockAndLoad(
@@ -129,6 +134,18 @@ export class TimetableOperationsV3Service {
                 calendarId,
                 { lock: true },
             );
+            // 読んでから送るまでに別の人が変えていれば断る（足された運用を黙って消さない・ADR-0033）
+            if (
+                expectedOperationNumbers &&
+                !sameNumbers(
+                    current.map((o) => o.operationNumber),
+                    expectedOperationNumbers,
+                )
+            ) {
+                throw new ConflictException(
+                    '運用が、読み込んだあとにほかの人に変えられています。読み込み直してください',
+                );
+            }
             const wanted = new Set(operationNumbers);
             const have = new Set(current.map((o) => o.operationNumber));
             const toRemove = current.filter(
@@ -254,4 +271,14 @@ export class TimetableOperationsV3Service {
             changes,
         );
     }
+}
+
+/** 運用番号の組が同じか（並びは見ない） */
+function sameNumbers(
+    current: readonly string[],
+    expected: readonly string[],
+): boolean {
+    const key = (numbers: readonly string[]) =>
+        JSON.stringify([...numbers].sort());
+    return key(current) === key(expected);
 }

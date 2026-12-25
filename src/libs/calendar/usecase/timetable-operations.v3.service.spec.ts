@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { UniqueEntityId } from '../../../core/classes/unique-entity-id.js';
 import {
@@ -351,6 +351,39 @@ describe('TimetableOperationsV3Service', () => {
                 tags: expect.arrayContaining(tags),
             });
             expect(deps.socket.send).toHaveBeenCalledTimes(1);
+        });
+
+        describe('読んだときの番号（expectedOperationNumbers）', () => {
+            it('今の番号と違えば、ロックの中で読んでから 409 で断り、何も書かない', async () => {
+                current = [op('op-1', '1'), op('op-2', '2')];
+                await expect(
+                    service.replaceOperations(R1, ['1', '3'], ['1']),
+                ).rejects.toBeInstanceOf(ConflictException);
+                expect(calls.slice(0, 5)).toEqual([
+                    'begin',
+                    LOCK,
+                    'findById',
+                    'load',
+                    'findByCalendar',
+                ]);
+                expect(deps.operations.deleteByIds).not.toHaveBeenCalled();
+                expect(deps.operations.insertMany).not.toHaveBeenCalled();
+                expect(deps.cdn.invalidate).not.toHaveBeenCalled();
+            });
+
+            it('並びが違うだけなら同じとみなして書く', async () => {
+                current = [op('op-1', '1'), op('op-2', '2')];
+                snapshot.operationNumbers = new Map([[R1, ['1', '2']]]);
+                await service.replaceOperations(R1, ['2', '3'], ['2', '1']);
+                expect(deps.operations.insertMany).toHaveBeenCalled();
+            });
+
+            it('省けば確かめない（今までどおり）', async () => {
+                current = [op('op-1', '1'), op('op-2', '2')];
+                snapshot.operationNumbers = new Map([[R1, ['1', '2']]]);
+                await service.replaceOperations(R1, ['2', '3']);
+                expect(deps.operations.insertMany).toHaveBeenCalled();
+            });
         });
 
         it('変わる番号が無ければ何もせず失効もしない', async () => {
