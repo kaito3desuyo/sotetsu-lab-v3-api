@@ -42,6 +42,9 @@ describe('TripSummaryQuery', () => {
             'andWhere',
             'orderBy',
             'addOrderBy',
+            'addCommonTableExpression',
+            'leftJoin',
+            'setParameters',
         ]) {
             qb[method] = vi.fn().mockReturnValue(qb);
         }
@@ -120,24 +123,22 @@ describe('TripSummaryQuery', () => {
         };
         const days = exprOf('firstDays');
         const time = exprOf('firstTime');
-        expect(days).not.toContain('COALESCE');
-        expect(time).not.toContain('COALESCE');
-        expect(days).toMatch(
-            /^CASE WHEN \(SELECT tm\.departure_time .* IS NOT NULL THEN \(SELECT tm\.departure_days .* ELSE \(SELECT tm\.arrival_days .* END$/,
+        expect(days).toBe(
+            'CASE WHEN first_tm.departure_time IS NOT NULL THEN first_tm.departure_days ELSE first_tm.arrival_days END',
         );
-        expect(time).toMatch(
-            /^CASE WHEN \(SELECT tm\.departure_time .* IS NOT NULL THEN \(SELECT tm\.departure_time .* ELSE \(SELECT tm\.arrival_time .* END$/,
+        expect(time).toBe(
+            'CASE WHEN first_tm.departure_time IS NOT NULL THEN first_tm.departure_time ELSE first_tm.arrival_time END',
         );
     });
 
-    it('stationId なし: EXISTS を足さず、運用の列を選ぶ', async () => {
+    it('stationId なし: 駅の行を結合せず、運用の列を選ぶ', async () => {
         await query.findManyByCalendarIds({
             calendarIds: ['c1'],
             tripDirection: 1,
         });
-        expect(
-            qb.andWhere.mock.calls.some((c) => String(c[0]).includes('EXISTS')),
-        ).toBe(false);
+        expect(qb.leftJoin.mock.calls.map((c) => c[1])).not.toContain(
+            'station_tm',
+        );
         expect(qb.addSelect.mock.calls.map((c) => c[1])).toContain(
             'operationIds',
         );
@@ -146,16 +147,17 @@ describe('TripSummaryQuery', () => {
         );
     });
 
-    it('stationId あり: EXISTS で絞り、駅の時刻の列を選ぶ', async () => {
+    it('stationId あり: 駅に停まる列車だけに絞り、駅の時刻の列を選ぶ', async () => {
         await query.findManyByCalendarIds({
             calendarIds: ['c1'],
             tripDirection: 1,
             stationId: 's5',
         });
-        const call = qb.andWhere.mock.calls.find((c) =>
-            String(c[0]).includes('EXISTS'),
+        expect(qb.leftJoin.mock.calls.map((c) => c[1])).toContain('station_tm');
+        expect(qb.andWhere).toHaveBeenCalledWith(
+            'station_tm.trip_id IS NOT NULL',
         );
-        expect(call?.[1]).toEqual({ stationId: 's5' });
+        expect(qb.setParameters).toHaveBeenCalledWith({ stationId: 's5' });
         const aliases = qb.addSelect.mock.calls.map((c) => c[1]);
         for (const a of [
             'stationArrivalDays',
