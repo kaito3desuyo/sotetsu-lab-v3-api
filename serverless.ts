@@ -1,5 +1,6 @@
 import type { AWS } from '@serverless/typescript';
 import { SHARED_CACHE_INVALIDATE_FAILED_MESSAGE } from './src/core/modules/shared-cache/shared-cache.log.js';
+import { SOCKET_SIGNAL_FAILED_MESSAGE } from './src/core/modules/socket-signal/socket-signal.log.js';
 import { lambdaAlarms, logMetricAlarms } from './serverless-alarms.js';
 
 const system = 'sotetsu-lab-v3' as const;
@@ -38,6 +39,20 @@ const sharedCacheAlarms = logMetricAlarms([
         metricNamespace: 'sotetsu-lab-v3/api',
         metricName: 'SharedCacheInvalidateFailed',
         threshold: 1,
+    },
+    // socket への合図（broadcast の呼び出し）の失敗も、書き込みは成功で返すので warn から数える。
+    // 失敗すると broadcast が起動せず、socket のアラームにも出ない（ほかの人の画面に知らせが届かない）。
+    // 一時的なスロットルで 1〜2 件は出うるので、1 時間に 3 件から鳴らす
+    {
+        logicalIdPrefix: 'SocketSignalFailed',
+        alarmName: 'sotetsu-lab-v3-prod-api-socket-signal-failed',
+        description:
+            'socket への合図に失敗した（ほかの人の画面に更新の知らせが届かない）。1 時間に 3 件以上',
+        logGroupLogicalId: 'AppLogGroup',
+        filterPattern: `{ $.message = "${SOCKET_SIGNAL_FAILED_MESSAGE}*" }`,
+        metricNamespace: 'sotetsu-lab-v3/api',
+        metricName: 'SocketSignalFailed',
+        threshold: 3,
     },
 ]);
 
