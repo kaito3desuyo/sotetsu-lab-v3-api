@@ -17,10 +17,13 @@ import { OperationCurrentPositionDto } from '../usecase/dtos/operation-current-p
 import { OperationDetailsDto } from '../usecase/dtos/operation-details.dto.js';
 import { OperationGroupDto } from '../usecase/dtos/operation-group.dto.js';
 import { OperationWithTripsDto } from '../usecase/dtos/operation-with-trips.dto.js';
+import { AsSpecialQuery } from '../usecase/params/as-special.query.js';
+import { OperationTripsQuery } from '../usecase/params/operation-trips.query.js';
 import { NextOperationCandidatesQuery } from '../usecase/params/next-operation-candidates.query.js';
+import { DateQuery } from '../../calendar/usecase/params/date.query.js';
 import { OperationCalendarIdParam } from '../usecase/params/operation-calendar-id.param.js';
 import { OperationIdParam } from '../usecase/params/operation-id.param.js';
-import { OperationCalendarQuery } from '../usecase/params/operation-calendar.query.js';
+import { OperationItineraryLinksQuery } from '../usecase/params/operation-itinerary-links.query.js';
 import { OperationCurrentPositionsQuery } from '../usecase/params/operation-current-positions.query.js';
 import { PeriodParam } from '../usecase/params/period.param.js';
 import { SearchTimeQuery } from '../usecase/params/search-time.query.js';
@@ -37,16 +40,37 @@ export class OperationV3Controller {
         return this.operationV3Service.findAllGroups();
     }
 
+    /**
+     * その日の運用（臨時が親を置き換える日は臨時の運用だけ）。`?date=YYYY-MM-DD`。
+     * `/:id/...` と衝突しないよう、`:id` を含む口より前に置く。
+     * `fields` で返す列を選べる（docs/adr/0010-v3-include-and-fields.md）
+     */
+    @Get('/active')
+    @CacheControl(CACHE_CONTROL.TIMETABLE)
+    async findManyActive(
+        @Query() query: DateQuery,
+        @Query('include') include?: unknown,
+        @Query('fields') fields?: unknown,
+    ): Promise<OperationDetailsDto[] | Record<string, unknown>[]> {
+        return this.operationV3Service.findManyActive({
+            date: query.date,
+            include,
+            fields,
+        });
+    }
+
     /** `fields` で返す列を選べる（docs/adr/0010-v3-include-and-fields.md） */
     @Get('/calendar/:calendarId')
     @CacheControl(CACHE_CONTROL.TIMETABLE)
     async findManyByCalendarId(
         @Param() param: OperationCalendarIdParam,
+        @Query() query: AsSpecialQuery,
         @Query('include') include?: unknown,
         @Query('fields') fields?: unknown,
     ): Promise<OperationDetailsDto[] | Record<string, unknown>[]> {
         const result = await this.operationV3Service.findManyByCalendarId({
             calendarId: param.calendarId,
+            asSpecial: query.asSpecial,
             include,
             fields,
         });
@@ -62,11 +86,13 @@ export class OperationV3Controller {
     @CacheControl(CACHE_CONTROL.TIMETABLE)
     async findManyWithTrips(
         @Param() param: OperationCalendarIdParam,
+        @Query() query: AsSpecialQuery,
         @Query('include') include?: unknown,
         @Query('fields') fields?: unknown,
     ): Promise<OperationWithTripsDto[] | Record<string, unknown>[]> {
         const result = await this.operationV3Service.findManyWithTrips({
             calendarId: param.calendarId,
+            asSpecial: query.asSpecial,
             include,
             fields,
         });
@@ -75,18 +101,20 @@ export class OperationV3Controller {
     }
 
     /**
-     * 運番が変わる車両のつながり（運用表・行路図の前後の運用用）。`?calendarId=` 必須。
+     * 運番が変わる車両のつながり（運用表・行路図の前後の運用用）。`?calendarId=` か `?date=` のどちらか 1 つ。
      * `fields` で返す項目を選べる（include は受けない。docs/adr/0010-v3-include-and-fields.md）
      */
     @Get('/itinerary-links')
     @CacheControl(CACHE_CONTROL.TIMETABLE)
     findManyItineraryLinks(
-        @Query() query: OperationCalendarQuery,
+        @Query() query: OperationItineraryLinksQuery,
         @Query('include') include?: unknown,
         @Query('fields') fields?: unknown,
     ): Promise<OperationItineraryLinkDto[] | Record<string, unknown>[]> {
         return this.operationV3Service.findManyItineraryLinks({
             calendarId: query.calendarId,
+            date: query.date,
+            asSpecial: query.asSpecial,
             include,
             fields,
         });
@@ -107,6 +135,7 @@ export class OperationV3Controller {
             calendarId: query.calendarId,
             stationId: query.stationId,
             afterSeconds: Number(query.afterSeconds) || 0,
+            asSpecial: query.asSpecial,
             include,
             fields,
         });
@@ -161,11 +190,14 @@ export class OperationV3Controller {
     @CacheControl(CACHE_CONTROL.TIMETABLE)
     async findOneWithTrips(
         @Param() param: OperationIdParam,
+        @Query() query: OperationTripsQuery,
         @Query('include') include?: unknown,
         @Query('fields') fields?: unknown,
     ): Promise<OperationWithTripsDto | Record<string, unknown> | null> {
         const result = await this.operationV3Service.findOneWithTrips({
             operationId: param.id,
+            asSpecial: query.asSpecial,
+            date: query.date,
             include,
             fields,
         });

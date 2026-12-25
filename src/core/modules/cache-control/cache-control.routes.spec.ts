@@ -38,8 +38,10 @@ const TABLE: [AnyController, string, string][] = [
     [OperationV3Controller, 'findAllGroups', MASTER],
     [CalendarV3Controller, 'findMany', MASTER],
     [CalendarV3Controller, 'findOne', MASTER],
+    [CalendarV3Controller, 'findHolidays', REALTIME],
     // B 日付つきマスタ
     [CalendarV3Controller, 'findOneBySpecificDate', MASTER],
+    [CalendarV3Controller, 'findManyActiveBySpecificDate', MASTER],
     [CalendarDateV3Controller, 'findMany', MASTER],
     [FormationV3Controller, 'findManyBySpecificDate', MASTER],
     [FormationV3Controller, 'findManyBySpecificPeriod', MASTER],
@@ -47,7 +49,9 @@ const TABLE: [AnyController, string, string][] = [
     // C 時刻表
     [TripBlockV3Controller, 'findManyByFilter', TIMETABLE],
     [TripBlockV3Controller, 'findOneById', TIMETABLE],
+    [TripBlockV3Controller, 'findTripSummaries', TIMETABLE],
     [OperationV3Controller, 'findManyByCalendarId', TIMETABLE],
+    [OperationV3Controller, 'findManyActive', TIMETABLE],
     [OperationV3Controller, 'findManyWithTrips', TIMETABLE],
     [OperationV3Controller, 'findManyItineraryLinks', TIMETABLE],
     [OperationV3Controller, 'findManyNextSegmentCandidates', TIMETABLE],
@@ -92,8 +96,8 @@ const read = (controller: AnyController, method: string) =>
     );
 
 describe('v3 GET の Cache-Control', () => {
-    it('表は 31 本', () => {
-        expect(TABLE).toHaveLength(31);
+    it('表は 35 本', () => {
+        expect(TABLE).toHaveLength(35);
     });
 
     it.each(TABLE.map(([c, m, v]) => [`${c.name}.${m}`, c, m, v] as const))(

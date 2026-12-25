@@ -22,9 +22,12 @@ export class UseCaseErrorFilter implements ExceptionFilter {
             ...exception.context,
         });
 
+        // 理由のコードだけを返す（client が 422 を見分けるため）。ほかの context は記録だけで返さない
+        const reason = exception.context.reason;
         response.status(status).json({
             message: exception.message,
             statusCode: status,
+            ...(typeof reason === 'string' ? { reason } : {}),
         });
     }
 }

@@ -1,15 +1,17 @@
 import { Command, CommandRunner, Option, SubCommand } from 'nest-commander';
+import { calendarCacheTags } from '../cdn-invalidation/cache-tags.js';
 import { SharedCache } from './shared-cache.js';
 
 interface InvalidateOptions {
     namespace?: string[];
     tag?: string[];
+    calendar?: string[];
 }
 
 @SubCommand({
     name: 'invalidate',
     description:
-        'Invalidate shared cache entries by namespace (--namespace) or tag (--tag)',
+        'Invalidate shared cache entries by namespace (--namespace), tag (--tag) or calendar id (--calendar)',
 })
 export class InvalidateSharedCacheCommand extends CommandRunner {
     constructor(private readonly sharedCache: SharedCache) {
@@ -32,6 +34,15 @@ export class InvalidateSharedCacheCommand extends CommandRunner {
         return [...previous, value];
     }
 
+    @Option({
+        flags: '--calendar <calendarId>',
+        description:
+            'Calendar id to invalidate as tag calendar:<id> (repeatable)',
+    })
+    parseCalendar(value: string, previous: string[] = []): string[] {
+        return [...previous, value];
+    }
+
     async run(
         _passedParams: string[],
         options?: InvalidateOptions,
@@ -46,10 +57,13 @@ export class InvalidateSharedCacheCommand extends CommandRunner {
         }
 
         const namespaces = options?.namespace ?? [];
-        const tags = options?.tag ?? [];
+        const tags = [
+            ...(options?.tag ?? []),
+            ...calendarCacheTags(options?.calendar ?? []),
+        ];
         if (namespaces.length === 0 && tags.length === 0) {
             console.error(
-                'error: specify at least one --namespace <name> or --tag <tag>.',
+                'error: specify at least one --namespace <name>, --tag <tag> or --calendar <id>.',
             );
             process.exitCode = 1;
             return;

@@ -16,10 +16,22 @@ export class ItinerarySegmentReader {
         calendarId: string;
     }): Promise<ItinerarySegment[]> {
         return this.sharedCache.getOrLoad<ItinerarySegment[]>({
-            namespace: 'itinerary-segments',
+            namespace: 'itinerary-segments-v3',
             key: [params.calendarId],
             tags: calendarCacheTags([params.calendarId]),
             load: () => this.itinerarySegmentQuery.findManyByCalendarId(params),
         });
+    }
+
+    /** id ごとに共有キャッシュ越しで読み、つなぐ */
+    async findManyByCalendarIds(params: {
+        calendarIds: string[];
+    }): Promise<ItinerarySegment[]> {
+        const lists = await Promise.all(
+            params.calendarIds.map((calendarId) =>
+                this.findManyByCalendarId({ calendarId }),
+            ),
+        );
+        return lists.flat();
     }
 }

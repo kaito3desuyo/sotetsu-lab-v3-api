@@ -1,5 +1,8 @@
 import { AgencyModel } from '../../libs/agency/infrastructure/models/agency.model.js';
 import { AuthUserModel } from '../../libs/user/infrastructure/models/auth-user.model.js';
+import { CalendarCancellationSourceModel } from '../../libs/calendar/infrastructure/models/calendar-cancellation-source.model.js';
+import { CalendarParentModel } from '../../libs/calendar/infrastructure/models/calendar-parent.model.js';
+import { CalendarSpecialSettingModel } from '../../libs/calendar/infrastructure/models/calendar-special-setting.model.js';
 import { CalendarDateModel } from '../../libs/calendar/infrastructure/models/calendar-date.model.js';
 import { CalendarModel } from '../../libs/calendar/infrastructure/models/calendar.model.js';
 import { FeatureFlagModel } from '../modules/feature-flag/feature-flag.model.js';
@@ -37,6 +40,9 @@ export const ENTITIES = [
     AgencyModel,
     AuthUserModel,
     CalendarDateModel,
+    CalendarParentModel,
+    CalendarCancellationSourceModel,
+    CalendarSpecialSettingModel,
     CalendarModel,
     FeatureFlagModel,
     FormationModel,

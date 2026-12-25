@@ -3,7 +3,12 @@ import { InjectRepository } from '@nestjs/typeorm';
 import type { Selection } from '../../../../core/utils/selection/parse-selection.js';
 import { selectColumns } from '../../../../core/utils/selection/select-columns.js';
 import { serializeSelection } from '../../../../core/utils/selection/serialize-selection.js';
-import { FindManyOptions, Repository, SelectQueryBuilder } from 'typeorm';
+import {
+    EntityManager,
+    FindManyOptions,
+    Repository,
+    SelectQueryBuilder,
+} from 'typeorm';
 import { TripBlockDetailsDto } from '../../usecase/dtos/trip-block-details.dto.js';
 import { TRIP_BLOCK_SELECTION_TREE } from '../../usecase/trip-block-selection.js';
 import {
@@ -33,10 +38,18 @@ export class TripBlockQuery {
 
     // =========================================================================
 
+    /** 書き込みのトランザクションの中で読むときは manager を渡す（接続は 1 本なので、外の接続を待つと詰まる） */
+    #repository(manager?: EntityManager): Repository<TripBlockModel> {
+        return manager
+            ? manager.getRepository(TripBlockModel)
+            : this.tripBlockRepository;
+    }
+
     async findOneTripBlockByTripBlockId(
         tripBlockId: string,
+        manager?: EntityManager,
     ): Promise<TripBlockDetailsDto | null> {
-        const model = await this.tripBlockRepository
+        const model = await this.#repository(manager)
             .createQueryBuilder('tripBlock')
             .select('tripBlock')
             .leftJoinAndSelect('tripBlock.trips', 'trips')
@@ -50,8 +63,9 @@ export class TripBlockQuery {
 
     async findOneTripBlockByTripId(
         tripId: string,
+        manager?: EntityManager,
     ): Promise<TripBlockDetailsDto | null> {
-        const model = await this.tripBlockRepository
+        const model = await this.#repository(manager)
             .createQueryBuilder('tripBlock')
             .select('tripBlock')
             // 読み込む側の trips で絞ると block の列車がこの 1 本だけになるので、別名で絞る
@@ -72,20 +86,26 @@ export class TripBlockQuery {
     }
 
     async findManyByFilter(params: {
-        calendarId: string;
+        calendarIds: string[];
         tripDirection: number;
     }): Promise<TripBlockDetailsDto[]> {
-        const { calendarId, tripDirection } = params;
+        const { calendarIds, tripDirection } = params;
         const models = await this.tripBlockRepository
             .createQueryBuilder('tripBlock')
             .select('tripBlock')
             .innerJoin(
                 'tripBlock.trips',
                 'filterTrip',
-                'filterTrip.calendarId = :calendarId AND filterTrip.tripDirection = :tripDirection',
-                { calendarId, tripDirection },
+                'filterTrip.calendarId IN (:...calendarIds) AND filterTrip.tripDirection = :tripDirection',
+                { calendarIds, tripDirection },
             )
-            .leftJoinAndSelect('tripBlock.trips', 'trips')
+            // 束ねた先のダイヤの列車だけを返す（同じ block にある別ダイヤの列車は返さない）
+            .leftJoinAndSelect(
+                'tripBlock.trips',
+                'trips',
+                'trips.calendarId IN (:...calendarIds)',
+                { calendarIds },
+            )
             .leftJoinAndSelect('trips.times', 'times')
             .leftJoinAndSelect('trips.tripOperationLists', 'tripOperationLists')
             .leftJoinAndSelect('tripOperationLists.operation', 'operation')
@@ -102,10 +122,10 @@ export class TripBlockQuery {
      * 関連を組み立てるため、結合した資源の主キーは常に選ぶ（応答には指定したときだけ出す）。
      */
     async findManyByFilterWithSelection(
-        params: { calendarId: string; tripDirection: number },
+        params: { calendarIds: string[]; tripDirection: number },
         selection: Selection,
     ): Promise<Record<string, unknown>[]> {
-        const { calendarId, tripDirection } = params;
+        const { calendarIds, tripDirection } = params;
         const tree = TRIP_BLOCK_SELECTION_TREE;
 
         const qb = this.tripBlockRepository
@@ -114,10 +134,15 @@ export class TripBlockQuery {
             .innerJoin(
                 'tripBlock.trips',
                 'filterTrip',
-                'filterTrip.calendarId = :calendarId AND filterTrip.tripDirection = :tripDirection',
-                { calendarId, tripDirection },
+                'filterTrip.calendarId IN (:...calendarIds) AND filterTrip.tripDirection = :tripDirection',
+                { calendarIds, tripDirection },
             )
-            .leftJoin('tripBlock.trips', 'trips')
+            .leftJoin(
+                'tripBlock.trips',
+                'trips',
+                'trips.calendarId IN (:...calendarIds)',
+                { calendarIds },
+            )
             .addSelect(selectColumns('trips', tree.relations.trips, selection));
         this.#joinTripRelations(qb, selection);
 
@@ -127,11 +152,14 @@ export class TripBlockQuery {
         );
     }
 
-    async findOneById(params: {
-        id: string;
-    }): Promise<TripBlockDetailsDto | null> {
+    async findOneById(
+        params: {
+            id: string;
+        },
+        manager?: EntityManager,
+    ): Promise<TripBlockDetailsDto | null> {
         const { id } = params;
-        const model = await this.tripBlockRepository
+        const model = await this.#repository(manager)
             .createQueryBuilder('tripBlock')
             .select('tripBlock')
             .leftJoinAndSelect('tripBlock.trips', 'trips')

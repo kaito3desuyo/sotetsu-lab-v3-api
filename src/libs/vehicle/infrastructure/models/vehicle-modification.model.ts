@@ -47,6 +47,7 @@ export class VehicleModificationModel {
     @ManyToOne(() => VehicleModel, (vehicle) => vehicle.modifications, {
         onUpdate: 'CASCADE',
         onDelete: 'CASCADE',
+        orphanedRowAction: 'delete',
     })
     @JoinColumn({ name: 'vehicle_id' })
     readonly vehicle?: Relation<VehicleModel>;

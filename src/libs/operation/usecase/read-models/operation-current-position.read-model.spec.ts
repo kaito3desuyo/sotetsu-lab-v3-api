@@ -3,7 +3,10 @@ import dayjs from 'dayjs';
 import customParseFormat from 'dayjs/plugin/customParseFormat.js';
 import { UnexpectedError } from '../../../../core/classes/unexpected-error.js';
 import { OperationModel } from '../../infrastructure/models/operation.model.js';
-import { buildOperationCurrentPosition } from './operation-current-position.read-model.js';
+import {
+    buildOperationCurrentPosition,
+    serviceDateOfSearchTime,
+} from './operation-current-position.read-model.js';
 
 dayjs.extend(customParseFormat);
 
@@ -192,6 +195,50 @@ describe('buildOperationCurrentPosition', () => {
         });
     });
 
+    it('時刻が null の列車はどの比較にも当たらない（前後の列車でも判定しない）', async () => {
+        const trips = [
+            tol(
+                't1',
+                { days: 1, time: '10:00:00' },
+                { days: 1, time: '11:00:00' },
+            ),
+            tol(
+                't2',
+                { days: 1, time: null as unknown as string },
+                { days: 1, time: null as unknown as string },
+            ),
+        ];
+        expect(await ids(trips, '2026-10-21T10:30:00+09:00')).toEqual({
+            operation: 'op-1',
+            prev: null,
+            current: 't1',
+            next: null,
+        });
+        expect(await ids(trips, '2026-10-21T12:30:00+09:00')).toEqual({
+            operation: 'op-1',
+            prev: null,
+            current: null,
+            next: null,
+        });
+    });
+
+    it('使わない列車の時刻が結合できなくても、判定が先に決まれば例外にしない', async () => {
+        const trips = [
+            tol(
+                't1',
+                { days: 1, time: '10:00:00' },
+                { days: 1, time: '11:00:00' },
+            ),
+            tol('t2', { days: 1, time: '12:00:00' }, undefined),
+        ];
+        expect(await ids(trips, '2026-10-21T09:00:00+09:00')).toEqual({
+            operation: 'op-1',
+            prev: null,
+            current: null,
+            next: 't1',
+        });
+    });
+
     it('出発の時刻（startTime）が結合できない列車があれば UnexpectedError', async () => {
         await expect(
             ids(
@@ -208,5 +255,16 @@ describe('buildOperationCurrentPosition', () => {
                 '2026-10-21T10:30:00+09:00',
             ),
         ).rejects.toThrow(UnexpectedError);
+    });
+});
+
+describe('serviceDateOfSearchTime', () => {
+    it('4 時より前は前日、4 時からは当日の日付', () => {
+        expect(serviceDateOfSearchTime('2026-04-05T03:59:00')).toBe(
+            '2026-04-04',
+        );
+        expect(serviceDateOfSearchTime('2026-04-05T04:00:00')).toBe(
+            '2026-04-05',
+        );
     });
 });
