@@ -342,6 +342,45 @@ describe('SightingCarryOver.resolveForFormation', () => {
             }),
         ).toBeNull();
     });
+    it('同じ目撃の配列を別の検索時刻で引き直しても、その時刻までの目撃だけで決める', () => {
+        const carry = SightingCarryOver.create(ebina);
+        const sightings = [
+            sighting('s2', '12K', '10702', '09:00'),
+            sighting('s1', '11K', '10701', '07:00'),
+        ];
+        const before = () =>
+            carry.resolveForFormation({
+                sightings,
+                formationNumber: '10701',
+                searchTime: at('08:45'),
+            });
+        expect(before()?.operationNumber).toBe('12K');
+        expect(
+            carry.resolveForFormation({
+                sightings,
+                formationNumber: '10701',
+                searchTime: at('09:30'),
+            }),
+        ).toBeNull();
+        expect(before()?.operationNumber).toBe('12K');
+    });
+    it('目撃の時刻が文字列（キャッシュから戻した形）でも、Date と同じに比べる', () => {
+        const asString = (s: ReturnType<typeof sighting>) => ({
+            ...s,
+            sightingTime: s.sightingTime.toISOString() as unknown as Date,
+        });
+        const r = SightingCarryOver.create(ebina).resolveForFormation({
+            sightings: [
+                asString(sighting('s1', '12K', '10701', '08:40')),
+                asString(sighting('s2', '11K', '10701', '08:50')),
+                asString(sighting('s3', '11K', '10701', '09:10')),
+            ],
+            formationNumber: '10701',
+            searchTime: at('09:00'),
+        });
+        expect(r?.operationNumber).toBe('12K');
+        expect(r?.sighting.id).toBe('s1');
+    });
     it('今日の目撃が無ければ undefined（今の判定へ落とす）', () => {
         expect(
             SightingCarryOver.create(ebina).resolveForFormation({

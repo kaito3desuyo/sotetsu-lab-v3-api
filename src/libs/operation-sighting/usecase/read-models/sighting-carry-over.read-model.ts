@@ -39,24 +39,45 @@ const secondsOf = (time: Date) => {
     return t.diff(getBaseDate(t), 'second');
 };
 
+/** 時刻をミリ秒の数にする。Date はそのまま、それ以外（キャッシュから戻した文字列など）は dayjs で読む */
+const msOf = (time: Date | string): number =>
+    time instanceof Date ? time.getTime() : dayjs(time).valueOf();
+
 /**
  * 目撃の新旧（古いほうが負）。時刻 → 投稿時刻 → id の順に比べ、同じ時刻でも入力の並びによらず決まる。
  * 同じ時刻なら、あとから投稿されたほうを訂正とみなして新しい扱いにする（ユーザー判断 2026-10-19）
  */
 const compareSightings = (a: CarrySighting, b: CarrySighting): number =>
-    dayjs(a.sightingTime).valueOf() - dayjs(b.sightingTime).valueOf() ||
-    (a.createdAt ? dayjs(a.createdAt).valueOf() : 0) -
-        (b.createdAt ? dayjs(b.createdAt).valueOf() : 0) ||
+    msOf(a.sightingTime) - msOf(b.sightingTime) ||
+    (a.createdAt ? msOf(a.createdAt) : 0) -
+        (b.createdAt ? msOf(b.createdAt) : 0) ||
     (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-/** 検索時刻までの目撃を新しい順に */
+/**
+ * 目撃の配列 → 検索時刻（ms）→ usable の結果。運用・編成ごとに同じ配列で呼ばれるので、並べ替えは 1 回にする。
+ * 配列そのものをキーにするので、assignmentCache と同じく、渡した配列はあとから変えない約束
+ */
+const usableCache = new WeakMap<object, Map<number, CarrySighting[]>>();
+
+/** 検索時刻までの目撃を新しい順に。返す配列は使い回すので、呼ぶ側は変えない */
 const usable = <S extends CarrySighting>(
     sightings: S[],
     searchTime: dayjs.Dayjs,
-): S[] =>
-    sightings
-        .filter((s) => !dayjs(s.sightingTime).isAfter(searchTime))
+): readonly S[] => {
+    const searchMs = searchTime.valueOf();
+    let byTime = usableCache.get(sightings);
+    if (!byTime) {
+        byTime = new Map();
+        usableCache.set(sightings, byTime);
+    }
+    const cached = byTime.get(searchMs);
+    if (cached) return cached as S[];
+    const result = sightings
+        .filter((s) => !(msOf(s.sightingTime) > searchMs))
         .sort((a, b) => compareSightings(b, a));
+    byTime.set(searchMs, result);
+    return result;
+};
 
 /** 推測した割り当てに添える、推測の元の目撃の運番（同じ番号でも添える） */
 const sourceOf = (s: CarrySighting): SightedAsOperation | null =>
@@ -182,7 +203,7 @@ export class SightingCarryOver {
     }
 
     private buildAssignments<S extends CarrySighting>(
-        sightings: S[],
+        sightings: readonly S[],
     ): RunAssignments<S> {
         const placed = sightings.map((s) => ({
             s,
