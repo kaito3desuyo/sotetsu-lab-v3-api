@@ -116,6 +116,7 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
                 calendarQuery,
                 unused<OperationQuery>(),
                 unused<TripSummaryQuery>(),
+                unused<DataSource>(),
             );
 
             // 定期 R と、R の列車が 2 本以上ある block を引く

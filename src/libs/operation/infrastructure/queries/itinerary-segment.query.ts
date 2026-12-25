@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { TripOperationListModel } from '../../../trip/infrastructure/models/trip-operation-list.model.js';
 import { secondsOfServiceDay } from '../../../../core/utils/datetime.js';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { ItinerarySegment } from '../../domain/itinerary-link-rule.domain.js';
 
 /** PostgreSQL の真偽値は raw では boolean か文字列（'t'・'true'）で返ることがある */
@@ -17,10 +17,17 @@ export class ItinerarySegmentQuery {
         private readonly tripOperationListRepository: Repository<TripOperationListModel>,
     ) {}
 
-    async findManyByCalendarId(params: {
-        calendarId: string;
-    }): Promise<ItinerarySegment[]> {
-        const rows = await this.tripOperationListRepository
+    /** 書き込みのトランザクションの中で読むときは manager を渡す */
+    async findManyByCalendarId(
+        params: {
+            calendarId: string;
+        },
+        manager?: EntityManager,
+    ): Promise<ItinerarySegment[]> {
+        const repository = manager
+            ? manager.getRepository(TripOperationListModel)
+            : this.tripOperationListRepository;
+        const rows = await repository
             .createQueryBuilder('tol')
             .select('tol.id', 'id')
             .addSelect('tol.tripId', 'tripId')

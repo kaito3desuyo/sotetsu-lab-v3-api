@@ -1,6 +1,7 @@
 import type { MockedFunction } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { CdnInvalidation } from '../../../core/modules/cdn-invalidation/cdn-invalidation.js';
 import { SharedCache } from '../../../core/modules/shared-cache/shared-cache.js';
@@ -9,6 +10,7 @@ import { selectionCacheKey } from '../../../core/modules/shared-cache/bypass.js'
 import { SocketSignal } from '../../../core/modules/socket-signal/socket-signal.js';
 import { ItinerarySegmentQuery } from '../../operation/infrastructure/queries/itinerary-segment.query.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
+import { NextOperationPolicy } from '../../operation/domain/next-operation-policy.domain.js';
 import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
 import { TripBlockCommand } from '../infrastructure/commands/trip-block.command.js';
 import { TripBlockQuery } from '../infrastructure/queries/trip-block.query.js';
@@ -58,6 +60,22 @@ const mockTripSummaryQuery = {
     findManyByTripBlockId: vi.fn() as AnyMock,
 };
 
+/** 書き込みのトランザクション。順番を確かめる describe では txCalls に積む */
+const txCalls: string[] = [];
+const txManager = {
+    query: vi.fn(async (sql: string) => {
+        txCalls.push(`query:${sql}`);
+    }),
+};
+const mockDataSource = {
+    transaction: vi.fn(async (cb: (m: unknown) => unknown) => {
+        txCalls.push('begin');
+        const result = await cb(txManager);
+        txCalls.push('commit');
+        return result;
+    }),
+};
+
 const callsOf = (namespace: string) =>
     mockSharedCache.getOrLoad.mock.calls
         .map((c) => c[0])
@@ -94,6 +112,7 @@ describe('TripBlockV3Service - findManyByFilter', () => {
                 { provide: CalendarQuery, useValue: mockCalendarQuery },
                 { provide: OperationQuery, useValue: mockOperationQuery },
                 { provide: TripSummaryQuery, useValue: mockTripSummaryQuery },
+                { provide: DataSource, useValue: mockDataSource },
             ],
         }).compile();
         service = module.get(TripBlockV3Service);
@@ -409,6 +428,7 @@ describe('TripBlockV3Service - findOneById の include・fields', () => {
                 { provide: CalendarQuery, useValue: mockCalendarQuery },
                 { provide: OperationQuery, useValue: mockOperationQuery },
                 { provide: TripSummaryQuery, useValue: mockTripSummaryQuery },
+                { provide: DataSource, useValue: mockDataSource },
             ],
         }).compile();
         service = module.get(TripBlockV3Service);
@@ -491,6 +511,7 @@ describe('TripBlockV3Service - 次の運用の検め', () => {
                 { provide: CalendarQuery, useValue: mockCalendarQuery },
                 { provide: OperationQuery, useValue: mockOperationQuery },
                 { provide: TripSummaryQuery, useValue: mockTripSummaryQuery },
+                { provide: DataSource, useValue: mockDataSource },
             ],
         }).compile();
         service = module.get(TripBlockV3Service);
@@ -641,7 +662,7 @@ describe('TripBlockV3Service - 次の運用の検め', () => {
         ).resolves.toBeDefined();
         expect(
             mockItinerarySegmentQuery.findManyByCalendarId,
-        ).toHaveBeenCalledWith({ calendarId: 'special' });
+        ).toHaveBeenCalledWith({ calendarId: 'special' }, txManager);
         expect(
             mockItinerarySegmentQuery.findManyByCalendarId,
         ).not.toHaveBeenCalledWith({ calendarId: 'p' });
@@ -795,6 +816,7 @@ describe('TripBlockV3Service - 保存を socket に知らせる', () => {
                 { provide: CalendarQuery, useValue: mockCalendarQuery },
                 { provide: OperationQuery, useValue: mockOperationQuery },
                 { provide: TripSummaryQuery, useValue: mockTripSummaryQuery },
+                { provide: DataSource, useValue: mockDataSource },
             ],
         }).compile();
         service = module.get(TripBlockV3Service);
@@ -942,6 +964,7 @@ describe('TripBlockV3Service - 書き込みで画面の CDN キャッシュを�
                 { provide: CalendarQuery, useValue: mockCalendarQuery },
                 { provide: OperationQuery, useValue: mockOperationQuery },
                 { provide: TripSummaryQuery, useValue: mockTripSummaryQuery },
+                { provide: DataSource, useValue: mockDataSource },
             ],
         }).compile();
         service = module.get(TripBlockV3Service);
@@ -1031,7 +1054,7 @@ describe('TripBlockV3Service - 書き込みで画面の CDN キャッシュを�
             .catch(() => undefined);
         expect(
             mockItinerarySegmentQuery.findManyByCalendarId,
-        ).toHaveBeenCalledWith({ calendarId: 'cal-a' });
+        ).toHaveBeenCalledWith({ calendarId: 'cal-a' }, txManager);
         expect(mockSharedCache.getOrLoad).not.toHaveBeenCalled();
     });
 
@@ -1386,6 +1409,7 @@ describe('TripBlockV3Service - trip summaries', () => {
                 { provide: CalendarQuery, useValue: mockCalendarQuery },
                 { provide: OperationQuery, useValue: mockOperationQuery },
                 { provide: TripSummaryQuery, useValue: mockTripSummaryQuery },
+                { provide: DataSource, useValue: mockDataSource },
             ],
         }).compile();
         service = module.get(TripBlockV3Service);
@@ -1461,5 +1485,301 @@ describe('TripBlockV3Service - trip summaries', () => {
         );
         expect(callsOf('trip-summaries-v2')).toHaveLength(0);
         expect(result).toEqual([]);
+    });
+});
+
+describe('TripBlockV3Service - 書き込みを臨時ダイヤの書き込みと同じロックで並べる', () => {
+    const LOCK =
+        "query:SELECT pg_advisory_xact_lock(hashtext('timetable-write'))";
+    let service: TripBlockV3Service;
+
+    afterEach(() => vi.restoreAllMocks());
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        txCalls.length = 0;
+        // 決まりそのものは別の spec で確かめる。ここでは読む場所と順番だけを見る
+        vi.spyOn(NextOperationPolicy, 'validate').mockImplementation(
+            () => undefined,
+        );
+        mockSharedCache.invalidate.mockResolvedValue(undefined);
+        mockInvalidate.mockImplementation(async () => {
+            txCalls.push('invalidate');
+        });
+        mockSignalSend.mockImplementation(async () => {
+            txCalls.push('signal');
+        });
+        mockOperationQuery.findCalendarIdByOperationIds.mockResolvedValue([]);
+        mockItinerarySegmentQuery.findManyByCalendarId.mockImplementation(
+            async () => {
+                txCalls.push('segments');
+                return [];
+            },
+        );
+        mockTripBlockQuery.findOneTripBlockByTripBlockId.mockImplementation(
+            async () => {
+                txCalls.push('findBlock');
+                return {
+                    id: 'blk',
+                    trips: [
+                        {
+                            id: 't-1',
+                            calendarId: 'cal-r',
+                            tripOperationLists: [],
+                        },
+                    ],
+                };
+            },
+        );
+        mockTripBlockQuery.findOneTripBlockByTripId.mockImplementation(
+            async () => {
+                txCalls.push('findBlockByTrip');
+                return {
+                    id: 'from',
+                    trips: [
+                        {
+                            id: 't-9',
+                            calendarId: 'cal-r',
+                            tripOperationLists: [],
+                        },
+                    ],
+                };
+            },
+        );
+        mockTripBlockQuery.findOneById.mockImplementation(async () => {
+            txCalls.push('findResult');
+            return { id: 'blk' };
+        });
+        mockTripBlockCommand.replaceOneTripBlockByDomain.mockImplementation(
+            async () => {
+                txCalls.push('replace');
+                return { id: 'blk' };
+            },
+        );
+        mockTripBlockCommand.bulkCreate.mockImplementation(async () => {
+            txCalls.push('bulkCreate');
+            return [];
+        });
+        mockTripBlockCommand.deleteOneTripBlockByDomain.mockImplementation(
+            async () => {
+                txCalls.push('delete');
+                return {};
+            },
+        );
+        const module: TestingModule = await Test.createTestingModule({
+            providers: [
+                TripBlockV3Service,
+                { provide: TripBlockQuery, useValue: mockTripBlockQuery },
+                { provide: TripBlockCommand, useValue: mockTripBlockCommand },
+                {
+                    provide: ItinerarySegmentQuery,
+                    useValue: mockItinerarySegmentQuery,
+                },
+                { provide: SocketSignal, useValue: { send: mockSignalSend } },
+                {
+                    provide: CdnInvalidation,
+                    useValue: { invalidate: mockInvalidate },
+                },
+                { provide: SharedCache, useValue: mockSharedCache },
+                { provide: CalendarQuery, useValue: mockCalendarQuery },
+                { provide: OperationQuery, useValue: mockOperationQuery },
+                { provide: TripSummaryQuery, useValue: mockTripSummaryQuery },
+                { provide: DataSource, useValue: mockDataSource },
+            ],
+        }).compile();
+        service = module.get(TripBlockV3Service);
+    });
+
+    it('replaceOneTripBlock は、ロックを取ってから同じトランザクションで読み・検め・書き、失効と合図はコミットのあと', async () => {
+        vi.spyOn(TripBlockDomainBuilder, 'buildFromReplaceDto').mockReturnValue(
+            {} as never,
+        );
+        await service.replaceOneTripBlock({
+            id: 'blk',
+            dto: {
+                trips: [
+                    {
+                        id: 't-1',
+                        calendarId: 'cal-r',
+                        tripOperationLists: [
+                            {
+                                operationId: 'op-1',
+                                startStationId: 'a',
+                                endStationId: 'b',
+                                nextTripOperationListId: 'x',
+                            },
+                        ],
+                    },
+                ],
+            } as never,
+        });
+
+        expect(txCalls).toEqual([
+            'begin',
+            LOCK,
+            'findBlock',
+            'segments',
+            'replace',
+            'commit',
+            'invalidate',
+            'signal',
+        ]);
+        expect(
+            mockTripBlockQuery.findOneTripBlockByTripBlockId,
+        ).toHaveBeenCalledWith('blk', txManager);
+        expect(
+            mockItinerarySegmentQuery.findManyByCalendarId,
+        ).toHaveBeenCalledWith({ calendarId: 'cal-r' }, txManager);
+        expect(
+            mockTripBlockCommand.replaceOneTripBlockByDomain,
+        ).toHaveBeenCalledWith({}, txManager);
+        // 書き換え前の運用のダイヤも、同じトランザクションで読む
+        expect(
+            mockOperationQuery.findCalendarIdByOperationIds,
+        ).toHaveBeenCalledWith({ operationIds: ['op-1'] }, txManager);
+    });
+
+    it('replaceOneTripBlock は、ロックの中で読んだ列車のダイヤで検め、変わっていれば書かずに 422', async () => {
+        await expect(
+            service.replaceOneTripBlock({
+                id: 'blk',
+                dto: {
+                    trips: [{ id: 't-1', calendarId: 'cal-other' }],
+                } as never,
+            }),
+        ).rejects.toMatchObject({
+            context: { reason: 'trip_calendar_changed' },
+        });
+        expect(txCalls).toEqual(['begin', LOCK, 'findBlock']);
+        expect(mockInvalidate).not.toHaveBeenCalled();
+        expect(mockSignalSend).not.toHaveBeenCalled();
+    });
+
+    it('createManyTripBlocks は、ロックを取ってから同じトランザクションで検め・書く', async () => {
+        vi.spyOn(TripBlocksDomainBuilder, 'buildFromCreateDto').mockReturnValue(
+            [] as never,
+        );
+        await service.createManyTripBlocks([
+            {
+                trips: [
+                    {
+                        calendarId: 'cal-r',
+                        tripOperationLists: [
+                            {
+                                operationId: 'op-1',
+                                startStationId: 'a',
+                                endStationId: 'b',
+                                nextTripOperationListId: 'x',
+                            },
+                        ],
+                    },
+                ],
+            },
+        ] as never);
+
+        expect(txCalls).toEqual([
+            'begin',
+            LOCK,
+            'segments',
+            'bulkCreate',
+            'commit',
+            'invalidate',
+            'signal',
+        ]);
+        expect(
+            mockItinerarySegmentQuery.findManyByCalendarId,
+        ).toHaveBeenCalledWith({ calendarId: 'cal-r' }, txManager);
+        expect(mockTripBlockCommand.bulkCreate).toHaveBeenCalledWith(
+            [],
+            txManager,
+        );
+    });
+
+    it('addTripToTripBlock は、ロックを取ってから同じトランザクションで読み・書き、空になったまとまりも消す', async () => {
+        vi.spyOn(
+            TripBlockDomainBuilder,
+            'buildFromDetailsDto',
+        ).mockImplementation(
+            (dto: { id: string }) =>
+                ({
+                    id: dto.id,
+                    getTripByTripId: () => ({}),
+                    removeTrip: () => undefined,
+                    addTrip: () => undefined,
+                    isTripEmpty: () => dto.id === 'from',
+                }) as never,
+        );
+        await service.addTripToTripBlock({
+            id: 'blk',
+            dto: { tripId: 't-9' } as never,
+        });
+
+        expect(txCalls).toEqual([
+            'begin',
+            LOCK,
+            'findBlockByTrip',
+            'findBlock',
+            'replace',
+            'findResult',
+            'delete',
+            'commit',
+            'invalidate',
+            'signal',
+        ]);
+        expect(
+            mockTripBlockQuery.findOneTripBlockByTripId,
+        ).toHaveBeenCalledWith('t-9', txManager);
+        expect(
+            mockTripBlockQuery.findOneTripBlockByTripBlockId,
+        ).toHaveBeenCalledWith('blk', txManager);
+        expect(mockTripBlockQuery.findOneById).toHaveBeenCalledWith(
+            { id: 'blk' },
+            txManager,
+        );
+        expect(
+            mockTripBlockCommand.replaceOneTripBlockByDomain,
+        ).toHaveBeenCalledWith(expect.anything(), txManager);
+        expect(
+            mockTripBlockCommand.deleteOneTripBlockByDomain,
+        ).toHaveBeenCalledWith(expect.anything(), txManager);
+    });
+
+    it('deleteTripFromTripBlock は、ロックを取ってから同じトランザクションで読み・書く', async () => {
+        vi.spyOn(TripBlockDomainBuilder, 'buildFromDetailsDto').mockReturnValue(
+            {
+                getTripByTripId: () => ({}),
+                removeTrip: () => undefined,
+                isTripEmpty: () => true,
+            } as never,
+        );
+        await service.deleteTripFromTripBlock({
+            id: 'blk',
+            dto: { tripId: 't-1', holdAsAnotherTripBlock: false } as never,
+        });
+
+        expect(txCalls).toEqual([
+            'begin',
+            LOCK,
+            'findBlock',
+            'replace',
+            'findResult',
+            'delete',
+            'commit',
+            'invalidate',
+            'signal',
+        ]);
+        expect(
+            mockTripBlockQuery.findOneTripBlockByTripBlockId,
+        ).toHaveBeenCalledWith('blk', txManager);
+        expect(mockTripBlockQuery.findOneById).toHaveBeenCalledWith(
+            { id: 'blk' },
+            txManager,
+        );
+        expect(
+            mockTripBlockCommand.replaceOneTripBlockByDomain,
+        ).toHaveBeenCalledWith(expect.anything(), txManager);
+        expect(
+            mockTripBlockCommand.deleteOneTripBlockByDomain,
+        ).toHaveBeenCalledWith(expect.anything(), txManager);
     });
 });

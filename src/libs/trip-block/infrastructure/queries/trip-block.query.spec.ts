@@ -392,3 +392,62 @@ describe('TripBlockQuery - findManyByFilter', () => {
         );
     });
 });
+
+describe('TripBlockQuery - manager を渡すと、そのトランザクションで読む', () => {
+    let qb: Record<string, AnyMock>;
+    let repository: { createQueryBuilder: AnyMock };
+    let manager: { getRepository: AnyMock };
+    let query: TripBlockQuery;
+
+    beforeEach(async () => {
+        qb = {};
+        for (const method of [
+            'select',
+            'innerJoin',
+            'leftJoinAndSelect',
+            'where',
+            'orderBy',
+            'addOrderBy',
+        ]) {
+            qb[method] = vi.fn().mockReturnValue(qb);
+        }
+        qb.getOne = vi.fn().mockResolvedValue(null);
+        repository = { createQueryBuilder: vi.fn() };
+        manager = {
+            getRepository: vi.fn().mockReturnValue({
+                createQueryBuilder: vi.fn().mockReturnValue(qb),
+            }),
+        };
+        const module: TestingModule = await Test.createTestingModule({
+            providers: [
+                TripBlockQuery,
+                {
+                    provide: getRepositoryToken(TripBlockModel),
+                    useValue: repository,
+                },
+            ],
+        }).compile();
+        query = module.get(TripBlockQuery);
+    });
+
+    it.each([
+        [
+            'findOneTripBlockByTripBlockId',
+            (q: TripBlockQuery, m: never) =>
+                q.findOneTripBlockByTripBlockId('b1', m),
+        ],
+        [
+            'findOneTripBlockByTripId',
+            (q: TripBlockQuery, m: never) =>
+                q.findOneTripBlockByTripId('t1', m),
+        ],
+        [
+            'findOneById',
+            (q: TripBlockQuery, m: never) => q.findOneById({ id: 'b1' }, m),
+        ],
+    ])('%s', async (_name, call) => {
+        await call(query, manager as never);
+        expect(manager.getRepository).toHaveBeenCalledWith(TripBlockModel);
+        expect(repository.createQueryBuilder).not.toHaveBeenCalled();
+    });
+});
