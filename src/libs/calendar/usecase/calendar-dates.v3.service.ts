@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { TripCalendarCommand } from '../../trip/infrastructure/commands/trip-calendar.command.js';
@@ -32,11 +32,14 @@ export class CalendarDatesV3Service {
     /**
      * そのダイヤの日付を、渡した一覧どおりにする。今の行と比べて、足す日・消す日・memo が変わる日を出し、
      * 1 トランザクションで書く。検査（TimetablePolicy）は書き終えた後の状態に対して 1 回だけ。
-     * memo を省くか null にした日は memo を空にする。変わる日が無ければ何も書かず、失効もしない
+     * memo を省くか null にした日は memo を空にする。変わる日が無ければ何も書かず、失効もしない。
+     * expectedDates（client が読んだときの一覧）を渡すと、ロックの中で読んだ今の行と比べ、違えば 409 で断る
+     * （読んでから送るまでに別の人が書いた日を消さないため・ADR-0033）
      */
     async replaceDates(
         calendarId: string,
         items: { date: string; memo?: string | null }[],
+        expectedDates?: { date: string; memo?: string | null }[],
     ): Promise<void> {
         const dates = items.map((i) => i.date);
         const result = await this.dataSource.transaction(async (manager) => {
@@ -48,6 +51,11 @@ export class CalendarDatesV3Service {
                 manager,
                 calendarId,
             );
+            if (expectedDates && !sameRows(current, expectedDates)) {
+                throw new ConflictException(
+                    '日付が、読み込んだあとにほかの人に変えられています。読み込み直してください',
+                );
+            }
             const currentMemos = new Map(current.map((r) => [r.date, r.memo]));
             const wanted = new Set(dates);
             const added = dates.filter((d) => !currentMemos.has(d));
@@ -151,4 +159,18 @@ export class CalendarDatesV3Service {
             changes,
         );
     }
+}
+
+/** 日付と memo の組が同じか（並びは見ない。memo の省略と null は同じ） */
+function sameRows(
+    current: readonly { date: string; memo: string | null }[],
+    expected: readonly { date: string; memo?: string | null }[],
+): boolean {
+    const key = (rows: readonly { date: string; memo?: string | null }[]) =>
+        JSON.stringify(
+            rows
+                .map((r) => [r.date, r.memo ?? null] as const)
+                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        );
+    return key(current) === key(expected);
 }

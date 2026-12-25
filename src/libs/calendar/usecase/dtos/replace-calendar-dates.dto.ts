@@ -25,4 +25,15 @@ export class ReplaceCalendarDatesDto {
     @ValidateNested({ each: true })
     @Type(() => ReplaceCalendarDateItemDto)
     dates!: ReplaceCalendarDateItemDto[];
+
+    /**
+     * client が読んだときの、そのダイヤの日付の全部（memo も）。送れば、今の行と違うとき 409 で断る。
+     * 読んでから送るまでに別の人が書いた日を消さないため（ADR-0033）。省けば確かめない
+     */
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(1000)
+    @ValidateNested({ each: true })
+    @Type(() => ReplaceCalendarDateItemDto)
+    expectedDates?: ReplaceCalendarDateItemDto[];
 }

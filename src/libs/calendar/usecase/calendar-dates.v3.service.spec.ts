@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { UniqueEntityId } from '../../../core/classes/unique-entity-id.js';
 import {
@@ -277,6 +278,71 @@ describe('CalendarDatesV3Service', () => {
             { date: '2026-12-24' },
         ]);
         expect(deps.repository.save).toHaveBeenCalledTimes(1);
+    });
+
+    describe('読んだときの一覧（expectedDates）', () => {
+        it('今の一覧と同じなら書く（並びと、memo の省略と null は区別しない）', async () => {
+            setup([
+                { date: '2027-01-01', memo: 'a' },
+                { date: '2027-01-02', memo: null },
+            ]);
+            await service.replaceDates(
+                REGULAR,
+                [{ date: '2027-01-01', memo: 'a' }],
+                [{ date: '2027-01-02' }, { date: '2027-01-01', memo: 'a' }],
+            );
+            expect(deps.repository.save).toHaveBeenCalledTimes(1);
+        });
+
+        it.each([
+            [
+                '日が足されている',
+                [{ date: '2027-01-01', memo: null }],
+                [
+                    { date: '2027-01-01', memo: null },
+                    { date: '2027-01-02', memo: null },
+                ],
+            ],
+            [
+                '日が消えている',
+                [
+                    { date: '2027-01-01', memo: null },
+                    { date: '2027-01-02', memo: null },
+                ],
+                [{ date: '2027-01-01', memo: null }],
+            ],
+            [
+                'memo が変わっている',
+                [{ date: '2027-01-01', memo: '古い' }],
+                [{ date: '2027-01-01', memo: '新しい' }],
+            ],
+        ])(
+            '%s なら、ロックの中で今の行を読んでから 409 で断り、何も書かない',
+            async (_name, expected, now) => {
+                setup(now);
+                const rejection = service.replaceDates(
+                    REGULAR,
+                    [{ date: '2027-03-01' }],
+                    expected,
+                );
+                await expect(rejection).rejects.toBeInstanceOf(
+                    ConflictException,
+                );
+                expect(calls).toEqual(['begin', LOCK, 'findById', 'findRows']);
+                expect(deps.loader.load).not.toHaveBeenCalled();
+                expect(deps.repository.save).not.toHaveBeenCalled();
+                expect(deps.dates.setMemos).not.toHaveBeenCalled();
+                expect(deps.cdn.invalidate).not.toHaveBeenCalled();
+                expect(deps.socket.send).not.toHaveBeenCalled();
+            },
+        );
+
+        it('送られた一覧が今と同じでも、読んだときの一覧が古ければ 409', async () => {
+            setup([{ date: '2027-01-01', memo: null }]);
+            await expect(
+                service.replaceDates(REGULAR, [{ date: '2027-01-01' }], []),
+            ).rejects.toBeInstanceOf(ConflictException);
+        });
     });
 
     describe('臨時', () => {
