@@ -29,7 +29,18 @@ export class DaySegmentFilter {
         daily: Pick<DailyTimetable, 'specialCalendarIds'>,
         toSegment: (item: T) => ItinerarySegment,
     ): Promise<T[]> {
-        const rule = await this.resolveRule(daily);
+        return this.applyRule(items, await this.resolveRule(daily), toSegment);
+    }
+
+    /**
+     * 先に resolveRule で選んだ決まりで絞る。同じ日の行をいくつもの塊に分けて絞るとき
+     * （運用ごとの列車など）に、塊ごとに臨時ダイヤを読み直さないために使う。
+     */
+    applyRule<T>(
+        items: T[],
+        rule: DayRule,
+        toSegment: (item: T) => ItinerarySegment,
+    ): T[] {
         switch (rule.kind) {
             case 'unfiltered':
                 return items;

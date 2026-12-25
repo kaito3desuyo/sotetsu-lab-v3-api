@@ -400,6 +400,7 @@ export class TripBlockV3Service {
         // 書き換え前のダイヤの画面も捨てるので、次の運用の有無にかかわらず常に読む
         const current =
             await this.tripBlockQuery.findOneTripBlockByTripBlockId(id);
+        assertTripCalendarsUnchanged(current?.trips ?? [], dto.trips);
         const sentIds = new Set(
             dto.trips.flatMap((t) =>
                 (t.tripOperationLists ?? []).map((o) => o.id),
@@ -559,5 +560,27 @@ export class TripBlockV3Service {
             this.socketSignal.send({ type: 'timetable' }),
         ]);
         return result;
+    }
+}
+
+/**
+ * まとまりの書き換えでは、もとからある列車のダイヤを変えさせない。
+ * 運休日つきへ移した列車（置き換え）は、編集画面が開いたダイヤの id で送ると黙って親の定期に戻っていた。
+ * ダイヤを移すのは置き換えの口（replaced-trips）だけで、ここで変える正しい使い道は無い。
+ * 新しく足す列車（id なし）は、送られたダイヤで書く。
+ */
+function assertTripCalendarsUnchanged(
+    current: readonly { id: string; calendarId: string | null }[],
+    sent: readonly { id?: string; calendarId?: string | null }[],
+): void {
+    const calendarOf = new Map(current.map((t) => [t.id, t.calendarId]));
+    for (const trip of sent) {
+        if (!trip.id || !calendarOf.has(trip.id)) continue;
+        if (calendarOf.get(trip.id) !== (trip.calendarId ?? null)) {
+            throw new UseCaseError(
+                'まとまりの書き換えでは、列車のダイヤは変えられません',
+                { reason: 'trip_calendar_changed', tripId: trip.id },
+            );
+        }
     }
 }

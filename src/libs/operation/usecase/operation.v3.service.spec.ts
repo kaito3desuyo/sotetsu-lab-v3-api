@@ -415,6 +415,26 @@ describe('OperationV3Service', () => {
             );
         });
 
+        it('臨時の日でも、臨時ダイヤは運用の数によらず 1 回だけ読む', async () => {
+            await run(
+                [tol('special', 'S', '04:30:00', '06:00:00')],
+                '2026-04-04T05:00:00+09:00',
+                ['S'],
+            );
+            mockSpecialDayReader.load.mockClear();
+            mockOperationCurrentPositionReader.findManyForCurrentPosition.mockResolvedValue(
+                ['op-1', 'op-2', 'op-3'].map((id) => ({
+                    ...operation([tol(`${id}-t`, 'S', '04:30:00', '06:00:00')]),
+                    id,
+                })),
+            );
+            await service.findManyWithCurrentPosition({
+                operationIds: ['op-1', 'op-2', 'op-3'],
+                searchTime: '2026-04-04T05:00:00+09:00',
+            });
+            expect(mockSpecialDayReader.load).toHaveBeenCalledTimes(1);
+        });
+
         it('定期の日は、親の運用に載せた臨時の列車が current にも next にも出ない', async () => {
             const lists = [
                 tol('regular', 'P', '04:30:00', '06:00:00'),

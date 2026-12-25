@@ -1048,6 +1048,59 @@ describe('TripBlockV3Service - 書き込みで画面の CDN キャッシュを�
         expect(mockInvalidate).not.toHaveBeenCalled();
     });
 
+    it('replaceOneTripBlock は、もとからある列車のダイヤを変えようとすると 422 にして書かない', async () => {
+        mockTripBlockQuery.findOneTripBlockByTripBlockId.mockResolvedValue({
+            trips: [
+                {
+                    id: 't-1',
+                    calendarId: 'cal-regular',
+                    tripOperationLists: [],
+                },
+                { id: 't-2', calendarId: 'cal-cancel', tripOperationLists: [] },
+            ],
+        });
+        await expect(
+            service.replaceOneTripBlock({
+                id: 'blk',
+                dto: {
+                    trips: [
+                        { id: 't-1', calendarId: 'cal-regular' },
+                        { id: 't-2', calendarId: 'cal-regular' },
+                    ],
+                } as never,
+            }),
+        ).rejects.toMatchObject({
+            context: { reason: 'trip_calendar_changed' },
+        });
+        expect(
+            mockTripBlockCommand.replaceOneTripBlockByDomain,
+        ).not.toHaveBeenCalled();
+    });
+
+    it('replaceOneTripBlock は、新しく足す列車（id なし）は開いたダイヤで書ける', async () => {
+        mockTripBlockQuery.findOneTripBlockByTripBlockId.mockResolvedValue({
+            trips: [
+                { id: 't-2', calendarId: 'cal-cancel', tripOperationLists: [] },
+            ],
+        });
+        vi.spyOn(TripBlockDomainBuilder, 'buildFromReplaceDto').mockReturnValue(
+            {} as never,
+        );
+        mockTripBlockCommand.replaceOneTripBlockByDomain.mockResolvedValue({});
+        await service.replaceOneTripBlock({
+            id: 'blk',
+            dto: {
+                trips: [
+                    { id: 't-2', calendarId: 'cal-cancel' },
+                    { calendarId: 'cal-regular' },
+                ],
+            } as never,
+        });
+        expect(
+            mockTripBlockCommand.replaceOneTripBlockByDomain,
+        ).toHaveBeenCalledTimes(1);
+    });
+
     it('replaceOneTripBlock は書き換え前と dto の calendarId を合わせて捨てる', async () => {
         mockTripBlockQuery.findOneTripBlockByTripBlockId.mockResolvedValue({
             trips: [{ calendarId: 'cal-old', tripOperationLists: [] }],

@@ -240,9 +240,12 @@ export class OperationSightingV3ListService {
             if (!daily || daily.operationCalendarIds.length === 0) continue;
             const calendarIds = daily.operationCalendarIds;
             const key = [...calendarIds].sort().join(',');
-            if (!itineraryCache.has(key)) {
+            // 区間は daySegmentFilter がその日の臨時ダイヤで絞るので、臨時ダイヤもキーに入れる。
+            // 運用のダイヤだけをキーにすると、運用を持たない臨時の日と普通の日が同じ区間を使い回していた
+            const itineraryKey = `${key}|${[...(daily.specialCalendarIds ?? [])].sort().join(',')}`;
+            if (!itineraryCache.has(itineraryKey)) {
                 itineraryCache.set(
-                    key,
+                    itineraryKey,
                     this.itinerarySegmentReader
                         .findManyByCalendarIds({ calendarIds })
                         .then((segments) =>
@@ -260,7 +263,7 @@ export class OperationSightingV3ListService {
                 );
             }
             const carry = SightingCarryOver.create(
-                await itineraryCache.get(key)!,
+                await itineraryCache.get(itineraryKey)!,
             );
             const operations = await operationCache.get(key)!;
             dayContext.set(day, { carry, operations });
