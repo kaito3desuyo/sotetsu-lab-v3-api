@@ -4,6 +4,7 @@ import {
     type LambdaClientConfig,
 } from '@aws-sdk/client-lambda';
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { SOCKET_SIGNAL_FAILED_MESSAGE } from './socket-signal.log.js';
 
 export type SocketSignalType = 'sighting' | 'timetable';
 
@@ -71,7 +72,7 @@ export class SocketSignal {
         } catch (e) {
             const error = e instanceof Error ? e : new Error(String(e));
             this.#logger.warn(
-                `socket への合図に失敗しました: ${error.name} ${error.message}`,
+                `${SOCKET_SIGNAL_FAILED_MESSAGE}: ${error.name} ${error.message}`,
             );
         }
     }

@@ -1,4 +1,6 @@
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
+import { Logger } from '@nestjs/common';
+import { SOCKET_SIGNAL_FAILED_MESSAGE } from './socket-signal.log.js';
 import {
     SOCKET_SIGNAL_CLIENT_CONFIG,
     SocketSignal,
@@ -45,6 +47,19 @@ describe('SocketSignal', () => {
         await expect(
             new SocketSignal(client).send({ type: 'sighting' }),
         ).resolves.toBeUndefined();
+    });
+
+    it('失敗の warn は、アラームが数える文言で始まる', async () => {
+        const warn = vi
+            .spyOn(Logger.prototype, 'warn')
+            .mockImplementation(() => undefined);
+        send.mockRejectedValue(new Error('AccessDenied'));
+        await new SocketSignal(client).send({ type: 'sighting' });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0][0])).toMatch(
+            new RegExp(`^${SOCKET_SIGNAL_FAILED_MESSAGE}: Error AccessDenied$`),
+        );
+        warn.mockRestore();
     });
 
     it('既定のクライアントは再試行せず、接続 300ms・応答 1 秒で打ち切る', async () => {
