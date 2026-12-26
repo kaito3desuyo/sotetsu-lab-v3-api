@@ -8,8 +8,10 @@ import { validationPipeOptions } from '../../../core/configs/validator-options.j
 import { FeatureFlags } from '../../../core/modules/feature-flag/feature-flags.js';
 import { UserRoleService } from '../../user/usecase/user-role.service.js';
 import { Role } from '../../../core/modules/rbac/role.enum.js';
+import { ConflictException } from '@nestjs/common';
 import { RevisionComparisonV3Service } from '../usecase/revision-comparison.v3.service.js';
 import { TripBlockV3Service } from '../usecase/trip-block.v3.service.js';
+import { CopyToRevisionDto } from '../usecase/dtos/copy-to-revision.dto.js';
 import { CreateTripBlockDto } from '../usecase/dtos/create-trip-block.dto.js';
 import { TripBlockV3Controller } from './trip-block.v3.controller.js';
 
@@ -61,7 +63,7 @@ describe('TripBlockV3Controller（書き込みの役割）', () => {
         deleteTripFromTripBlock: vi.fn(),
     };
 
-    const revisionComparison = { find: vi.fn() };
+    const revisionComparison = { find: vi.fn(), copy: vi.fn() };
 
     beforeAll(async () => {
         const moduleRef = await Test.createTestingModule({
@@ -108,6 +110,7 @@ describe('TripBlockV3Controller（書き込みの役割）', () => {
         ['PUT', `/${ID}`],
         ['PATCH', `/${ID}/add-trip`],
         ['PATCH', `/${ID}/delete-trip`],
+        ['POST', `/${ID}/copy-to-revision`],
     ])('reporter の %s %s は 403', async (method, path) => {
         auth = { userId: 'user-1', role: Role.REPORTER, sessionId: null };
         const res = await request(app.getHttpServer())
@@ -213,6 +216,108 @@ describe('TripBlockV3Controller（書き込みの役割）', () => {
             expect(res.status).toBe(UNPROCESSABLE);
             expect(revisionComparison.find).not.toHaveBeenCalled();
             expect(service.findOneById).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('POST /:id/copy-to-revision', () => {
+        const UNPROCESSABLE = validationPipeOptions.errorHttpStatusCode;
+        const OTHER = '6c1e2b7a-1f43-4b0a-8d57-0e9a4f3c2b10';
+        const url = `/${ID}/copy-to-revision`;
+        const body = (
+            trips: unknown[] = [{ tripId: ID, operationId: OTHER }],
+        ) => ({
+            calendarId: OTHER,
+            trips,
+        });
+
+        beforeEach(() => {
+            auth = { userId: 'editor-1', role: Role.EDITOR, sessionId: null };
+            revisionComparison.copy.mockResolvedValue({ id: 'new-block' });
+        });
+
+        it.each([Role.EDITOR, Role.MANAGER])(
+            '%s は 201 で、path の id と body を service に渡す',
+            async (role) => {
+                auth = { userId: 'u', role, sessionId: null };
+                const res = await request(app.getHttpServer())
+                    .post(url)
+                    .send(body());
+                expect(res.status).toBe(201);
+                expect(revisionComparison.copy).toHaveBeenCalledTimes(1);
+                const [arg] = revisionComparison.copy.mock.calls[0];
+                expect(arg.tripBlockId).toBe(ID);
+                expect(arg.dto).toBeInstanceOf(CopyToRevisionDto);
+                expect(arg.dto).toMatchObject({
+                    calendarId: OTHER,
+                    trips: [{ tripId: ID, operationId: OTHER }],
+                });
+            },
+        );
+
+        it('役割なしは 403', async () => {
+            auth = { userId: 'anon-1', role: null, sessionId: null };
+            const res = await request(app.getHttpServer())
+                .post(url)
+                .send(body());
+            expect(res.status).toBe(403);
+            expect(revisionComparison.copy).not.toHaveBeenCalled();
+        });
+
+        it('operationId: null は 201 で、null のまま渡す', async () => {
+            const res = await request(app.getHttpServer())
+                .post(url)
+                .send(body([{ tripId: ID, operationId: null }]));
+            expect(res.status).toBe(201);
+            const [arg] = revisionComparison.copy.mock.calls[0];
+            expect(arg.dto.trips[0].operationId).toBeNull();
+        });
+
+        it.each([
+            ['trips が空', body([])],
+            ['trips が無い', { calendarId: OTHER }],
+            [
+                'tripId が重なる',
+                body([
+                    { tripId: ID, operationId: null },
+                    { tripId: ID, operationId: OTHER },
+                ]),
+            ],
+            ['operationId の省略', body([{ tripId: ID }])],
+            [
+                'operationId が UUID でない',
+                body([{ tripId: ID, operationId: 'x' }]),
+            ],
+            ['operationId が空文字', body([{ tripId: ID, operationId: '' }])],
+            [
+                'tripId が UUID でない',
+                body([{ tripId: 'x', operationId: null }]),
+            ],
+            ['calendarId が UUID でない', { ...body(), calendarId: 'x' }],
+            ['calendarId が無い', { trips: body().trips }],
+        ])('%s は 422', async (_name, payload) => {
+            const res = await request(app.getHttpServer())
+                .post(url)
+                .send(payload);
+            expect(res.status).toBe(UNPROCESSABLE);
+            expect(revisionComparison.copy).not.toHaveBeenCalled();
+        });
+
+        it('path の id が UUID でなければ 422', async () => {
+            const res = await request(app.getHttpServer())
+                .post('/not-a-uuid/copy-to-revision')
+                .send(body());
+            expect(res.status).toBe(UNPROCESSABLE);
+            expect(revisionComparison.copy).not.toHaveBeenCalled();
+        });
+
+        it('service の ConflictException は 409', async () => {
+            revisionComparison.copy.mockRejectedValue(
+                new ConflictException('ほかの人が入力しました'),
+            );
+            const res = await request(app.getHttpServer())
+                .post(url)
+                .send(body());
+            expect(res.status).toBe(409);
         });
     });
 

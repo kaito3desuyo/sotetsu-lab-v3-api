@@ -20,6 +20,7 @@ import { RBAC } from '../../../core/modules/rbac/rbac.decorator.js';
 import { RBACGuard } from '../../../core/modules/rbac/rbac.guard.js';
 import { Role } from '../../../core/modules/rbac/role.enum.js';
 import { AddTripToTripBlockDto } from '../usecase/dtos/add-trip-to-trip-block.dto.js';
+import { CopyToRevisionDto } from '../usecase/dtos/copy-to-revision.dto.js';
 import { CreateTripBlockDto } from '../usecase/dtos/create-trip-block.dto.js';
 import { DeleteTripFromTripBlockDto } from '../usecase/dtos/delete-trip-from-trip-block.dto.js';
 import { ReplaceTripBlockDto } from '../usecase/dtos/replace-trip-block.dto.js';
@@ -135,6 +136,19 @@ export class TripBlockV3Controller {
         const result = await this.tripBlockV3Service.createManyTripBlocks(dtos);
 
         return result;
+    }
+
+    /** 前のダイヤの 1 グループから、確かめた列車だけを新しいダイヤに入れる。すでに相手があれば 409 */
+    @Post('/:id/copy-to-revision')
+    @RBAC(Role.EDITOR, Role.MANAGER)
+    async copyToRevision(
+        @Param() param: TripBlockIdParam,
+        @Body() dto: CopyToRevisionDto,
+    ): Promise<TripBlockDetailsDto> {
+        return this.revisionComparisonV3Service.copy({
+            tripBlockId: param.id,
+            dto,
+        });
     }
 
     @Put('/:id')
