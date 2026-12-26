@@ -3,6 +3,7 @@ import { AuthUserModel } from '../../libs/user/infrastructure/models/auth-user.m
 import { CalendarCancellationSourceModel } from '../../libs/calendar/infrastructure/models/calendar-cancellation-source.model.js';
 import { CalendarParentModel } from '../../libs/calendar/infrastructure/models/calendar-parent.model.js';
 import { CalendarSpecialSettingModel } from '../../libs/calendar/infrastructure/models/calendar-special-setting.model.js';
+import { RevisionDismissedTripModel } from '../../libs/calendar/infrastructure/models/revision-dismissed-trip.model.js';
 import { CalendarDateModel } from '../../libs/calendar/infrastructure/models/calendar-date.model.js';
 import { CalendarModel } from '../../libs/calendar/infrastructure/models/calendar.model.js';
 import { FeatureFlagModel } from '../modules/feature-flag/feature-flag.model.js';
@@ -43,6 +44,7 @@ export const ENTITIES = [
     CalendarParentModel,
     CalendarCancellationSourceModel,
     CalendarSpecialSettingModel,
+    RevisionDismissedTripModel,
     CalendarModel,
     FeatureFlagModel,
     FormationModel,
