@@ -4,6 +4,7 @@ import {
 } from './special-day-trip-cases.fixture-spec.js';
 import type { ItinerarySegment } from './itinerary-link-rule.domain.js';
 import {
+    filterItemsForDay,
     filterSegmentsForDay,
     filterSegmentsForRegularDay,
     filterSegmentsForSpecialDay,
@@ -127,5 +128,102 @@ describe('filterSegmentsForDay', () => {
                 c.kept,
             );
         });
+    });
+});
+
+describe('filterSegmentsForSpecialDay: 置き換えた列車へのつながりを写しへ引き継ぐ', () => {
+    /** 運番 P の区間。駅 x・時刻 100 に出る（写しは同じ駅・同じ時刻に出る） */
+    const at = (
+        id: string,
+        tripCalendarId: string,
+        p: Partial<ItinerarySegment> = {},
+    ): ItinerarySegment => ({
+        ...seg(id, 'P', tripCalendarId, tripCalendarId === 'S'),
+        startStationId: 'x',
+        startSeconds: 100,
+        ...p,
+    });
+    const prev = (next: string, p: Partial<ItinerarySegment> = {}) =>
+        at('a', 'P', {
+            startStationId: 'y',
+            startSeconds: 0,
+            endStationId: 'x',
+            nextTripOperationListId: next,
+            ...p,
+        });
+    const nextOf = (segments: ItinerarySegment[], id: string) =>
+        segments.find((s) => s.id === id)?.nextTripOperationListId;
+
+    it('運休させた定期の区間を「次」に指していたら、同じ運番・駅・時刻に出る S の写しへ付け替える', () => {
+        const kept = filterSegmentsForSpecialDay(
+            [prev('r'), at('r', 'C1'), at('s', 'S')],
+            scope,
+        );
+        expect(ids(kept)).toEqual(['a', 's']);
+        expect(nextOf(kept, 'a')).toBe('s');
+    });
+
+    it('元の区間の値は書き換えない（定期の日は今までどおり定期の区間へつながる）', () => {
+        const a = prev('r');
+        filterSegmentsForSpecialDay([a, at('r', 'C1'), at('s', 'S')], scope);
+        expect(a.nextTripOperationListId).toBe('r');
+    });
+
+    it('写しの時刻や駅が違う・運番が違うなら付け替えない', () => {
+        for (const copy of [
+            at('s', 'S', { startSeconds: 160 }),
+            at('s', 'S', { startStationId: 'z' }),
+            at('s', 'S', { operationId: 'o-other' }),
+        ]) {
+            const kept = filterSegmentsForSpecialDay(
+                [prev('r'), at('r', 'C1'), copy],
+                scope,
+            );
+            expect(nextOf(kept, 'a')).toBe('r');
+        }
+    });
+
+    it('写しの候補が 2 つあるなら、どちらとも決めずに付け替えない', () => {
+        const kept = filterSegmentsForSpecialDay(
+            [prev('r'), at('r', 'C1'), at('s1', 'S'), at('s2', 'S')],
+            scope,
+        );
+        expect(nextOf(kept, 'a')).toBe('r');
+    });
+
+    it('写しがすでにほかの区間の「次」なら付け替えない（行き元を 2 つにしない）', () => {
+        const kept = filterSegmentsForSpecialDay(
+            [
+                prev('r'),
+                at('r', 'C1'),
+                at('s', 'S'),
+                at('b', 'S', { startSeconds: 0, nextTripOperationListId: 's' }),
+            ],
+            scope,
+        );
+        expect(nextOf(kept, 'a')).toBe('r');
+    });
+
+    it('運休でなく別の臨時だから外れた区間は、付け替えの対象にしない', () => {
+        const kept = filterSegmentsForSpecialDay(
+            [
+                prev('t'),
+                at('t', 'T', { tripCalendarSpecial: true }),
+                at('s', 'S'),
+            ],
+            scope,
+        );
+        expect(nextOf(kept, 'a')).toBe('t');
+    });
+
+    it('filterItemsForDay は付け替えた区間の行も落とさず、元の行を返す', () => {
+        const items = [prev('r'), at('r', 'C1'), at('s', 'S')].map(
+            (segment) => ({
+                segment,
+            }),
+        );
+        const kept = filterItemsForDay(items, scope, (item) => item.segment);
+        expect(kept.map((item) => item.segment.id)).toEqual(['a', 's']);
+        expect(kept[0]).toBe(items[0]);
     });
 });
