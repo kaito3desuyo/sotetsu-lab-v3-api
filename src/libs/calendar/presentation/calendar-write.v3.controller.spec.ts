@@ -13,6 +13,7 @@ import { validationPipeOptions } from '../../../core/configs/validator-options.j
 import { CalendarDatesV3Service } from '../usecase/calendar-dates.v3.service.js';
 import { CalendarV3Service } from '../usecase/calendar.v3.service.js';
 import { RegularTimetableV3Service } from '../usecase/regular-timetable.v3.service.js';
+import { RevisionDismissedTripsV3Service } from '../usecase/revision-dismissed-trips.v3.service.js';
 import { TimetableOperationsV3Service } from '../usecase/timetable-operations.v3.service.js';
 import { SpecialTimetableV3Service } from '../usecase/special-timetable.v3.service.js';
 import { CalendarV3Controller } from './calendar.v3.controller.js';
@@ -56,6 +57,8 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
 
     const datesService = { replaceDates: vi.fn() };
 
+    const dismissedService = { update: vi.fn() };
+
     const regularService = {
         createRevision: vi.fn(),
         moveRevision: vi.fn(),
@@ -74,6 +77,10 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
                     useValue: regularService,
                 },
                 { provide: CalendarDatesV3Service, useValue: datesService },
+                {
+                    provide: RevisionDismissedTripsV3Service,
+                    useValue: dismissedService,
+                },
                 {
                     provide: TimetableOperationsV3Service,
                     useValue: operationsService,
@@ -113,6 +120,7 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
         regularService.cancelRevision.mockResolvedValue(undefined);
         operationsService.replaceOperations.mockResolvedValue(undefined);
         datesService.replaceDates.mockResolvedValue(undefined);
+        dismissedService.update.mockResolvedValue(undefined);
     });
 
     const status = validationPipeOptions.errorHttpStatusCode;
@@ -142,6 +150,7 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
             'putOperations',
             'postCopyFromParent',
             'putReplacedTrips',
+            'patchDismissedTrips',
         ] as const) {
             expect(
                 reflector.get(RBAC_KEY, CalendarV3Controller.prototype[m]),
@@ -682,6 +691,61 @@ describe('CalendarV3Controller（臨時ダイヤの口）', () => {
                 .send({ dates: [] });
             expect(badId.status).toBe(status);
             expect(datesService.replaceDates).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('対象外の印の口', () => {
+        const T1 = '33333333-3333-4333-8333-333333333331';
+
+        it('PATCH /:id/dismissed-trips は add・remove を渡して 204', async () => {
+            const res = await request(app.getHttpServer())
+                .patch(`/${ID}/dismissed-trips`)
+                .send({ add: [T1], remove: [] });
+            expect(res.status).toBe(204);
+            expect(dismissedService.update).toHaveBeenCalledWith(ID, {
+                add: [T1],
+                remove: [],
+            });
+            expect(service.update).not.toHaveBeenCalled();
+        });
+
+        it('200 個までは通り、201 個・uuid でない id・配列でない値・片方の欠けは 422', async () => {
+            const many = (n: number) =>
+                Array.from(
+                    { length: n },
+                    (_, i) =>
+                        `44444444-4444-4444-8444-${String(i).padStart(12, '0')}`,
+                );
+            const send = (body: unknown) =>
+                request(app.getHttpServer())
+                    .patch(`/${ID}/dismissed-trips`)
+                    .send(body as object);
+            expect((await send({ add: many(200), remove: [] })).status).toBe(
+                204,
+            );
+            expect((await send({ add: [], remove: many(200) })).status).toBe(
+                204,
+            );
+            for (const body of [
+                { add: many(201), remove: [] },
+                { add: [], remove: many(201) },
+                { add: ['x'], remove: [] },
+                { add: [], remove: ['x'] },
+                { add: T1, remove: [] },
+                { add: [], remove: T1 },
+                { add: [T1] },
+                { remove: [T1] },
+            ]) {
+                expect((await send(body)).status).toBe(status);
+            }
+            expect(dismissedService.update).toHaveBeenCalledTimes(2);
+        });
+
+        it(':id が uuid でなければ 422', async () => {
+            const res = await request(app.getHttpServer())
+                .patch('/x/dismissed-trips')
+                .send({ add: [], remove: [] });
+            expect(res.status).toBe(status);
         });
     });
 });

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { CalendarDateCommand } from './infrastructure/command/calendar-date.command.js';
+import { RevisionDismissedTripCommand } from './infrastructure/command/revision-dismissed-trip.command.js';
 import { CalendarCancellationSourceModel } from './infrastructure/models/calendar-cancellation-source.model.js';
 import { CalendarParentModel } from './infrastructure/models/calendar-parent.model.js';
 import { CalendarSpecialSettingModel } from './infrastructure/models/calendar-special-setting.model.js';
@@ -34,6 +35,7 @@ import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
         CalendarDateQuery,
         RevisionDismissedTripQuery,
         CalendarDateCommand,
+        RevisionDismissedTripCommand,
         CalendarRepository,
         TimetableSnapshotLoader,
         DailyTimetableReader,
@@ -45,6 +47,7 @@ import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
         CalendarDateQuery,
         RevisionDismissedTripQuery,
         CalendarDateCommand,
+        RevisionDismissedTripCommand,
         CalendarRepository,
         TimetableSnapshotLoader,
         DailyTimetableReader,

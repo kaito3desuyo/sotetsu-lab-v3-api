@@ -42,6 +42,8 @@ import { CreateRevisionDto } from '../usecase/dtos/create-revision.dto.js';
 import { MoveRevisionDto } from '../usecase/dtos/move-revision.dto.js';
 import { RevisionResultDto } from '../usecase/dtos/revision-result.dto.js';
 import { RevisionStartDateParam } from '../usecase/params/revision-start-date.param.js';
+import { UpdateDismissedTripsDto } from '../usecase/dtos/update-dismissed-trips.dto.js';
+import { RevisionDismissedTripsV3Service } from '../usecase/revision-dismissed-trips.v3.service.js';
 import { RegularTimetableV3Service } from '../usecase/regular-timetable.v3.service.js';
 import { CalendarFindManyQuery } from '../usecase/params/calendar-find-many.query.js';
 import { CalendarIdParam } from '../usecase/params/calendar-id.param.js';
@@ -60,6 +62,7 @@ export class CalendarV3Controller {
         private readonly regularTimetableV3Service: RegularTimetableV3Service,
         private readonly calendarDatesV3Service: CalendarDatesV3Service,
         private readonly timetableOperationsV3Service: TimetableOperationsV3Service,
+        private readonly revisionDismissedTripsV3Service: RevisionDismissedTripsV3Service,
     ) {}
 
     /**
@@ -294,5 +297,16 @@ export class CalendarV3Controller {
             body.dates,
             body.expectedDates,
         );
+    }
+
+    /** 前のダイヤの列車を、新しいダイヤで対象外にする・戻す。前のダイヤに無い列車を足すと 422 */
+    @Patch('/:id/dismissed-trips')
+    @RBAC(Role.EDITOR, Role.MANAGER)
+    @HttpCode(HttpStatus.NO_CONTENT)
+    async patchDismissedTrips(
+        @Param() param: CalendarIdParam,
+        @Body() body: UpdateDismissedTripsDto,
+    ): Promise<void> {
+        await this.revisionDismissedTripsV3Service.update(param.id, body);
     }
 }

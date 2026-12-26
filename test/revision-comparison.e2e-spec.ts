@@ -6,6 +6,7 @@ import { CalendarParentModel } from '../src/libs/calendar/infrastructure/models/
 import { CalendarSpecialSettingModel } from '../src/libs/calendar/infrastructure/models/calendar-special-setting.model.js';
 import { CalendarModel } from '../src/libs/calendar/infrastructure/models/calendar.model.js';
 import { CalendarQuery } from '../src/libs/calendar/infrastructure/queries/calendar.query.js';
+import { RevisionDismissedTripCommand } from '../src/libs/calendar/infrastructure/command/revision-dismissed-trip.command.js';
 import { RevisionDismissedTripQuery } from '../src/libs/calendar/infrastructure/queries/revision-dismissed-trip.query.js';
 import { RevisionDismissedTripModel } from '../src/libs/calendar/infrastructure/models/revision-dismissed-trip.model.js';
 import { RevisionTripQuery } from '../src/libs/trip-block/infrastructure/queries/revision-trip.query.js';
@@ -371,6 +372,73 @@ describe('改正の前後の列車の読み取り (e2e・手元の DB)', () => {
             expect(await dismissed.findTripIds(calendarId, manager)).toEqual([
                 sourceId,
             ]);
+        });
+    });
+
+    it('対象外の印を足す・戻す: 二重の追加は何もせず、無い印の取り消しは成功し、ほかのダイヤの印は残る', async () => {
+        await inRollback(async ({ runner, manager, calendarId, sourceId }) => {
+            const query = new RevisionDismissedTripQuery(
+                manager.getRepository(RevisionDismissedTripModel),
+            );
+            const command = new RevisionDismissedTripCommand();
+            const [{ id: otherCalendarId }] = (await runner.query(
+                'SELECT id FROM calendars WHERE id <> $1 LIMIT 1',
+                [calendarId],
+            )) as { id: string }[];
+            const count = async (id: string) =>
+                (await query.findTripIds(id, manager)).length;
+
+            await command.add(manager, calendarId, [sourceId]);
+            await command.add(manager, calendarId, [sourceId]);
+            expect(await query.findTripIds(calendarId, manager)).toEqual([
+                sourceId,
+            ]);
+            await command.add(manager, calendarId, []);
+
+            await command.add(manager, otherCalendarId, [sourceId]);
+            await command.remove(manager, calendarId, [sourceId]);
+            expect(await count(calendarId)).toBe(0);
+            expect(await query.findTripIds(otherCalendarId, manager)).toEqual([
+                sourceId,
+            ]);
+
+            // 無い印の取り消しと、空の取り消しは成功する
+            await command.remove(manager, calendarId, [sourceId]);
+            await command.remove(manager, calendarId, []);
+            expect(await count(otherCalendarId)).toBe(1);
+        });
+    });
+
+    it('findTripIdsInCalendars は渡した id のうち、そのダイヤの列車だけを返す', async () => {
+        await inRollback(async ({ runner, manager, calendarId, sourceId }) => {
+            const query = new RevisionDismissedTripQuery(
+                manager.getRepository(RevisionDismissedTripModel),
+            );
+            const [{ id: otherTripId }] = (await runner.query(
+                'SELECT id FROM trips WHERE calendar_id <> $1 LIMIT 1',
+                [calendarId],
+            )) as { id: string }[];
+            const missing = '99999999-9999-4999-8999-999999999999';
+            const found = await query.findTripIdsInCalendars(
+                {
+                    tripIds: [sourceId, otherTripId, missing],
+                    calendarIds: [calendarId],
+                },
+                manager,
+            );
+            expect(found).toEqual([sourceId]);
+            expect(
+                await query.findTripIdsInCalendars(
+                    { tripIds: [], calendarIds: [calendarId] },
+                    manager,
+                ),
+            ).toEqual([]);
+            expect(
+                await query.findTripIdsInCalendars(
+                    { tripIds: [sourceId], calendarIds: [] },
+                    manager,
+                ),
+            ).toEqual([]);
         });
     });
 
