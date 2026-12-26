@@ -1,5 +1,5 @@
 import { ConflictException } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, QueryRunner } from 'typeorm';
 import { DataSourceConfig } from '../src/core/configs/database.config.js';
 import { CalendarCancellationSourceModel } from '../src/libs/calendar/infrastructure/models/calendar-cancellation-source.model.js';
 import { CalendarDateModel } from '../src/libs/calendar/infrastructure/models/calendar-date.model.js';
@@ -9,6 +9,7 @@ import { CalendarModel } from '../src/libs/calendar/infrastructure/models/calend
 import { RevisionDismissedTripModel } from '../src/libs/calendar/infrastructure/models/revision-dismissed-trip.model.js';
 import { CalendarQuery } from '../src/libs/calendar/infrastructure/queries/calendar.query.js';
 import { RevisionDismissedTripQuery } from '../src/libs/calendar/infrastructure/queries/revision-dismissed-trip.query.js';
+import { lockTimetableWrites } from '../src/libs/calendar/usecase/timetable-write-lock.js';
 import { RevisionScopeReader } from '../src/libs/calendar/usecase/revision-scope.reader.js';
 import { OperationModel } from '../src/libs/operation/infrastructure/models/operation.model.js';
 import { OperationQuery } from '../src/libs/operation/infrastructure/queries/operation.query.js';
@@ -24,11 +25,15 @@ import { RevisionComparisonV3Service } from '../src/libs/trip-block/usecase/revi
 // 作るのは名前が REVCMP-TEST のダイヤと、番号が REVCMP-T の列車だけで、終わりに必ず消す。
 // ダイヤの日付は 1900 年。実際のダイヤは 2015 年以降なので、どの実ダイヤの「今の組」にも
 // 「前の組」にもならない（いちばん古い実ダイヤの前の組だけは、試験の間 REVCMP-TEST の新しい側になる）。
-// 終了日も入れてあるので、end_date IS NULL で今の組を探す処理にも入らない
+// 終了日も入れてあるので、end_date IS NULL で今の組を探す処理にも入らない。
+// 2 つの写しが本当に重なることを、3 本目の接続でロックを握って確かめる。握ったまま 2 つの写しを始め、
+// どちらも待っている（pg_locks に granted = false で出る）のを見てから離す。順に流しても同じ結果になるのを避けるため
 describe('前のダイヤへの写しの競り合い (e2e・手元の DB・コミットあり)', () => {
     const url = new URL(process.env.DATABASE_URL ?? 'postgres://invalid');
     const dsA = new DataSource({ ...DataSourceConfig, logging: false });
     const dsB = new DataSource({ ...DataSourceConfig, logging: false });
+    // ロックを握る役。写しの 2 本とは別の接続
+    const dsC = new DataSource({ ...DataSourceConfig, logging: false });
     const rounds = 3;
     const tables = [
         'trips',
@@ -108,87 +113,156 @@ describe('前のダイヤへの写しの競り合い (e2e・手元の DB・コ�
         );
     }
 
-    beforeAll(async () => {
-        // 書き込む前に接続先を確かめる。手元でなければ何も書かずに落とす
+    // node-postgres は ?host=・?hostaddr= で接続先を上書きできるので、付いていれば手元と判定できない
+    function assertLocal() {
+        const forbidden = ['host', 'hostaddr'].filter((k) =>
+            url.searchParams.has(k),
+        );
+        if (forbidden.length > 0) {
+            throw new Error(
+                `接続先を上書きするパラメータ（${forbidden.join('・')}）があるので流さない`,
+            );
+        }
         if (!['localhost', '127.0.0.1'].includes(url.hostname)) {
             throw new Error(
                 `手元の DB でないので流さない（host: ${url.hostname}）`,
             );
         }
+    }
+
+    beforeAll(async () => {
+        // 書き込む前に接続先を確かめる。手元でなければ何も書かずに落とす
+        assertLocal();
         await dsA.initialize();
         await dsB.initialize();
+        await dsC.initialize();
     });
 
     afterAll(async () => {
-        if (dsA.isInitialized) await dsA.destroy();
-        if (dsB.isInitialized) await dsB.destroy();
+        for (const ds of [dsA, dsB, dsC]) {
+            if (ds.isInitialized) await ds.destroy();
+        }
     });
+
+    // lockTimetableWrites が取る advisory lock（bigint の鍵は classid=上位 32 ビット・objid=下位 32 ビット）
+    const lockMatches = `l.locktype = 'advisory' AND l.objsubid = 1
+        AND l.classid = ((hashtext('timetable-write')::bigint >> 32) & 4294967295)::bigint::oid
+        AND l.objid = (hashtext('timetable-write')::bigint & 4294967295)::bigint::oid`;
+
+    /** 2 つの写しの接続が、どちらもこのロックを待つ（granted = false）まで見張る。握っているのが holder なのも確かめる */
+    async function waitUntilBothWait(
+        holder: QueryRunner,
+        copyPids: number[],
+        timeoutMs = 10_000,
+    ) {
+        const [{ pid: holderPid }] = (await holder.query(
+            'SELECT pg_backend_pid() AS pid',
+        )) as { pid: number }[];
+        const started = Date.now();
+        for (;;) {
+            const rows = (await holder.query(
+                `SELECT l.pid, l.granted FROM pg_locks l
+                 WHERE ${lockMatches} AND l.pid = ANY($1::int[])`,
+                [[...copyPids, holderPid]],
+            )) as { pid: number; granted: boolean }[];
+            const waiting = rows.filter(
+                (r) => !r.granted && copyPids.includes(r.pid),
+            );
+            if (waiting.length === copyPids.length) {
+                expect(rows.some((r) => r.pid === holderPid && r.granted)).toBe(
+                    true,
+                );
+                return;
+            }
+            if (Date.now() - started > timeoutMs) {
+                throw new Error(
+                    `${timeoutMs}ms 待っても、2 つの写しがロックを待つ形にならなかった（待っている接続 ${waiting.length}/${copyPids.length}・見えたロック ${JSON.stringify(rows)}）`,
+                );
+            }
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+    }
 
     it('同じグループを 2 つの接続で同時に写すと、成功 1・409 が 1 で、新しいグループは 1 つだけ', async () => {
         await cleanup();
         const before = await counts();
         try {
-            const calendarSql = (name: string, date: string) =>
-                dsA.query(
-                    `INSERT INTO calendars (id, service_id, calendar_name, sunday, monday, tuesday,
-                        wednesday, thursday, friday, saturday, start_date, end_date)
-                     SELECT gen_random_uuid(), service_id, $1, sunday, monday, tuesday,
-                        wednesday, thursday, friday, saturday, $2::date, $2::date
-                     FROM calendars
-                     WHERE calendar_name = '平日ダイヤ' AND end_date IS NULL
-                     ORDER BY start_date DESC LIMIT 1 RETURNING id, service_id`,
-                    [name, date],
-                ) as Promise<{ id: string; service_id: string }[]>;
-            const [previous] = await calendarSql(
-                'REVCMP-TEST 前の平日',
-                '1900-01-01',
-            );
-            const [current] = await calendarSql(
-                'REVCMP-TEST 新しい平日',
-                '1900-01-02',
-            );
+            // 作るものは 1 つのトランザクションで入れる。途中で落ちても、孤児のグループが残らない
+            const { previous, current, groups } = await dsA.transaction(
+                async (m) => {
+                    const calendarSql = (name: string, date: string) =>
+                        m.query(
+                            `INSERT INTO calendars (id, service_id, calendar_name, sunday, monday, tuesday,
+                                wednesday, thursday, friday, saturday, start_date, end_date)
+                             SELECT gen_random_uuid(), service_id, $1, sunday, monday, tuesday,
+                                wednesday, thursday, friday, saturday, $2::date, $2::date
+                             FROM calendars
+                             WHERE calendar_name = '平日ダイヤ' AND end_date IS NULL
+                             ORDER BY start_date DESC LIMIT 1 RETURNING id, service_id`,
+                            [name, date],
+                        ) as Promise<{ id: string; service_id: string }[]>;
+                    const [previous] = await calendarSql(
+                        'REVCMP-TEST 前の平日',
+                        '1900-01-01',
+                    );
+                    const [current] = await calendarSql(
+                        'REVCMP-TEST 新しい平日',
+                        '1900-01-02',
+                    );
 
-            // 時刻の元にする実際の列車（駅・種別を借りる）
-            const [source] = (await dsA.query(
-                `SELECT t.id, t.trip_class_id FROM trips t
-                 JOIN times tm ON tm.trip_id = t.id
-                 GROUP BY t.id HAVING count(*) >= 3
-                 ORDER BY t.id LIMIT 1`,
-            )) as { id: string; trip_class_id: string }[];
+                    // 時刻の元にする実際の列車（駅・種別を借りる）
+                    const [source] = (await m.query(
+                        `SELECT t.id, t.trip_class_id FROM trips t
+                         JOIN times tm ON tm.trip_id = t.id
+                         GROUP BY t.id HAVING count(*) >= 3
+                         ORDER BY t.id LIMIT 1`,
+                    )) as { id: string; trip_class_id: string }[];
 
-            const groups: { blockId: string; tripId: string }[] = [];
-            for (let i = 1; i <= rounds; i++) {
-                const [{ id: blockId }] = (await dsA.query(
-                    'INSERT INTO trip_blocks (id) VALUES (gen_random_uuid()) RETURNING id',
-                )) as { id: string }[];
-                const [{ id: tripId }] = (await dsA.query(
-                    `INSERT INTO trips (id, service_id, trip_number, trip_class_id, trip_name,
-                        trip_direction, trip_block_id, depot_in, depot_out, calendar_id)
-                     VALUES (gen_random_uuid(), $1, $2, $3, 'REVCMP-TEST', 0, $4, false, false, $5)
-                     RETURNING id`,
-                    [
-                        previous.service_id,
-                        `REVCMP-T${i}`,
-                        source.trip_class_id,
-                        blockId,
-                        previous.id,
-                    ],
-                )) as { id: string }[];
-                await dsA.query(
-                    `INSERT INTO times (id, trip_id, station_id, stop_id, stop_sequence,
-                        pickup_type, dropoff_type, arrival_days, arrival_time,
-                        departure_days, departure_time)
-                     SELECT gen_random_uuid(), $2, station_id, stop_id, stop_sequence,
-                        pickup_type, dropoff_type, arrival_days, arrival_time,
-                        departure_days, departure_time
-                     FROM times WHERE trip_id = $1`,
-                    [source.id, tripId],
-                );
-                groups.push({ blockId, tripId });
-            }
+                    const groups: { blockId: string; tripId: string }[] = [];
+                    for (let i = 1; i <= rounds; i++) {
+                        const [{ id: blockId }] = (await m.query(
+                            'INSERT INTO trip_blocks (id) VALUES (gen_random_uuid()) RETURNING id',
+                        )) as { id: string }[];
+                        const [{ id: tripId }] = (await m.query(
+                            `INSERT INTO trips (id, service_id, trip_number, trip_class_id, trip_name,
+                                trip_direction, trip_block_id, depot_in, depot_out, calendar_id)
+                             VALUES (gen_random_uuid(), $1, $2, $3, 'REVCMP-TEST', 0, $4, false, false, $5)
+                             RETURNING id`,
+                            [
+                                previous.service_id,
+                                `REVCMP-T${i}`,
+                                source.trip_class_id,
+                                blockId,
+                                previous.id,
+                            ],
+                        )) as { id: string }[];
+                        await m.query(
+                            `INSERT INTO times (id, trip_id, station_id, stop_id, stop_sequence,
+                                pickup_type, dropoff_type, arrival_days, arrival_time,
+                                departure_days, departure_time)
+                             SELECT gen_random_uuid(), $2, station_id, stop_id, stop_sequence,
+                                pickup_type, dropoff_type, arrival_days, arrival_time,
+                                departure_days, departure_time
+                             FROM times WHERE trip_id = $1`,
+                            [source.id, tripId],
+                        );
+                        groups.push({ blockId, tripId });
+                    }
+                    return { previous, current, groups };
+                },
+            );
 
             const serviceA = build(dsA);
             const serviceB = build(dsB);
+            const backendPid = async (ds: DataSource) =>
+                (
+                    (await ds.query('SELECT pg_backend_pid() AS pid')) as {
+                        pid: number;
+                    }[]
+                )[0].pid;
+            const pidA = await backendPid(dsA);
+            const pidB = await backendPid(dsB);
+            expect(new Set([pidA, pidB]).size).toBe(2);
 
             for (const [i, group] of groups.entries()) {
                 const dto = {
@@ -198,10 +272,26 @@ describe('前のダイヤへの写しの競り合い (e2e・手元の DB・コ�
                 // 順を入れ替えて、どちらの接続が先でも同じになることを見る
                 const [first, second] =
                     i % 2 === 0 ? [serviceA, serviceB] : [serviceB, serviceA];
-                const results = await Promise.allSettled([
-                    first.copy({ tripBlockId: group.blockId, dto }),
-                    second.copy({ tripBlockId: group.blockId, dto }),
-                ]);
+                // 3 本目の接続でロックを握ったまま 2 つの写しを始め、どちらも待つのを見てから離す
+                const holder = dsC.createQueryRunner();
+                await holder.connect();
+                await holder.startTransaction();
+                let pending:
+                    Promise<PromiseSettledResult<unknown>[]> | undefined;
+                let results: PromiseSettledResult<unknown>[] = [];
+                try {
+                    await lockTimetableWrites(holder.manager);
+                    pending = Promise.allSettled([
+                        first.copy({ tripBlockId: group.blockId, dto }),
+                        second.copy({ tripBlockId: group.blockId, dto }),
+                    ]);
+                    await waitUntilBothWait(holder, [pidA, pidB]);
+                } finally {
+                    // 落ちたときも先にロックを離し、写しが終わってから後始末へ進む
+                    await holder.rollbackTransaction();
+                    await holder.release();
+                    if (pending) results = await pending;
+                }
                 const fulfilled = results.filter(
                     (r) => r.status === 'fulfilled',
                 );
