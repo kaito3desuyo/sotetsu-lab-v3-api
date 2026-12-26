@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import type { ItinerarySegment } from '../domain/itinerary-link-rule.domain.js';
-import { filterItemsForDay } from '../domain/special-day-segments.js';
+import {
+    filterItemsForDay,
+    filterSegmentsForDay,
+} from '../domain/special-day-segments.js';
 import type { DailyTimetable } from '../../calendar/usecase/daily-timetable.reader.js';
 import type { DayRule } from '../../calendar/domain/special-day.js';
 import { SpecialDayReader } from '../../calendar/usecase/special-day.reader.js';
@@ -17,7 +20,16 @@ export class DaySegmentFilter {
         segments: ItinerarySegment[],
         daily: Pick<DailyTimetable, 'specialCalendarIds'>,
     ): Promise<ItinerarySegment[]> {
-        return this.applyTo(segments, daily, (segment) => segment);
+        // 区間は filterSegmentsForDay を通す（臨時の日は、置き換えた列車へのつながりを写しへ付け替える）
+        const rule = await this.resolveRule(daily);
+        switch (rule.kind) {
+            case 'unfiltered':
+                return segments;
+            case 'special':
+                return filterSegmentsForDay(segments, rule.scope);
+            case 'regular':
+                return filterSegmentsForDay(segments, null);
+        }
     }
 
     /**

@@ -58,6 +58,26 @@ describe('DaySegmentFilter', () => {
         expect(ids(result)).toEqual(['p', 's']);
     });
 
+    it('臨時 S の日は、S が運休させた区間を「次」に指す区間を S の写しへ付け替えて返す', async () => {
+        load.mockResolvedValue({
+            id: 'S',
+            kind: 'special',
+            parentCalendarIds: ['P'],
+            operationMode: 'append',
+            cancelledCalendarIds: ['C'],
+        });
+        const before = {
+            ...seg('p', 'P', false),
+            nextTripOperationListId: 'c',
+        };
+        const result = await filter.apply(
+            [before, seg('c', 'C', false), seg('s', 'S', true)],
+            { specialCalendarIds: ['S'] },
+        );
+        expect(ids(result)).toEqual(['p', 's']);
+        expect(result[0].nextTripOperationListId).toBe('s');
+    });
+
     it('臨時が 2 つ以上なら絞らない', async () => {
         const result = await filter.apply(segments, {
             specialCalendarIds: ['S', 'T'],
