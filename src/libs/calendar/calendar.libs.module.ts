@@ -8,6 +8,7 @@ import { RevisionDismissedTripModel } from './infrastructure/models/revision-dis
 import { CalendarDateModel } from './infrastructure/models/calendar-date.model.js';
 import { CalendarModel } from './infrastructure/models/calendar.model.js';
 import { CalendarDateQuery } from './infrastructure/queries/calendar-date.query.js';
+import { RevisionDismissedTripQuery } from './infrastructure/queries/revision-dismissed-trip.query.js';
 import { CalendarRepository } from './infrastructure/repositories/calendar.repository.js';
 import { TripLibsModule } from '../trip/trip.libs.module.js';
 import { TimetableSnapshotLoader } from './usecase/timetable-snapshot.loader.js';
@@ -31,6 +32,7 @@ import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
     exports: [
         CalendarQuery,
         CalendarDateQuery,
+        RevisionDismissedTripQuery,
         CalendarDateCommand,
         CalendarRepository,
         TimetableSnapshotLoader,
@@ -41,6 +43,7 @@ import { CalendarQuery } from './infrastructure/queries/calendar.query.js';
     providers: [
         CalendarQuery,
         CalendarDateQuery,
+        RevisionDismissedTripQuery,
         CalendarDateCommand,
         CalendarRepository,
         TimetableSnapshotLoader,
