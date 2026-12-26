@@ -8,6 +8,7 @@ import { validationPipeOptions } from '../../../core/configs/validator-options.j
 import { FeatureFlags } from '../../../core/modules/feature-flag/feature-flags.js';
 import { UserRoleService } from '../../user/usecase/user-role.service.js';
 import { Role } from '../../../core/modules/rbac/role.enum.js';
+import { RevisionComparisonV3Service } from '../usecase/revision-comparison.v3.service.js';
 import { TripBlockV3Service } from '../usecase/trip-block.v3.service.js';
 import { CreateTripBlockDto } from '../usecase/dtos/create-trip-block.dto.js';
 import { TripBlockV3Controller } from './trip-block.v3.controller.js';
@@ -60,12 +61,18 @@ describe('TripBlockV3Controller（書き込みの役割）', () => {
         deleteTripFromTripBlock: vi.fn(),
     };
 
+    const revisionComparison = { find: vi.fn() };
+
     beforeAll(async () => {
         const moduleRef = await Test.createTestingModule({
             imports: [CacheControlModule],
             controllers: [TripBlockV3Controller],
             providers: [
                 { provide: TripBlockV3Service, useValue: service },
+                {
+                    provide: RevisionComparisonV3Service,
+                    useValue: revisionComparison,
+                },
                 { provide: FeatureFlags, useValue: featureFlags },
                 // profiles に行が無い扱い（null）なら JWT の役割のまま
                 {
@@ -155,6 +162,56 @@ describe('TripBlockV3Controller（書き込みの役割）', () => {
             `/trip-summaries?calendarId=${ID}&tripDirection=0&stationId=x`,
         );
         expect(res.status).toBe(validationPipeOptions.errorHttpStatusCode);
+    });
+
+    describe('GET /revision-comparison', () => {
+        const url = (query: string) => `/revision-comparison?${query}`;
+        const UNPROCESSABLE = validationPipeOptions.errorHttpStatusCode;
+
+        beforeEach(() => {
+            revisionComparison.find.mockResolvedValue({ groups: [] });
+        });
+
+        it.each([Role.EDITOR, Role.MANAGER])(
+            '%s は 200 で、no-store',
+            async (role) => {
+                auth = { userId: 'u', role, sessionId: null };
+                const res = await request(app.getHttpServer()).get(
+                    url(`calendarId=${ID}&tripDirection=1`),
+                );
+                expect(res.status).toBe(200);
+                expect(res.headers['cache-control']).toBe('no-store');
+                expect(revisionComparison.find).toHaveBeenCalledWith({
+                    calendarId: ID,
+                    tripDirection: 1,
+                });
+                expect(service.findOneById).not.toHaveBeenCalled();
+            },
+        );
+
+        it('役割なしは 403', async () => {
+            auth = { userId: 'u', role: null, sessionId: null };
+            const res = await request(app.getHttpServer()).get(
+                url(`calendarId=${ID}&tripDirection=1`),
+            );
+            expect(res.status).toBe(403);
+            expect(revisionComparison.find).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['calendarId が uuid でない', 'calendarId=x&tripDirection=1'],
+            [
+                'tripDirection が 0・1 でない',
+                `calendarId=${ID}&tripDirection=2`,
+            ],
+            ['tripDirection が無い', `calendarId=${ID}`],
+        ])('%s と 422', async (_name, query) => {
+            auth = { userId: 'u', role: Role.EDITOR, sessionId: null };
+            const res = await request(app.getHttpServer()).get(url(query));
+            expect(res.status).toBe(UNPROCESSABLE);
+            expect(revisionComparison.find).not.toHaveBeenCalled();
+            expect(service.findOneById).not.toHaveBeenCalled();
+        });
     });
 
     it('editor の POST /bulk は役割で弾かれない', async () => {

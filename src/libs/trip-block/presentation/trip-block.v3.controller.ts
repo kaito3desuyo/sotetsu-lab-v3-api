@@ -30,13 +30,19 @@ import { AddTripToTripBlockParam } from '../usecase/params/add-trip-to-trip-bloc
 import { DeleteTripFromTripBlockParam } from '../usecase/params/delete-trip-from-trip-block.param.js';
 import { ReplaceTripBlockParam } from '../usecase/params/replace-trip-block.param.js';
 import { TripBlockFindManyByFilterQuery } from '../usecase/params/trip-block-find-many-by-filter.query.js';
+import { RevisionComparisonDto } from '../usecase/dtos/revision-comparison.dto.js';
+import { RevisionComparisonQuery } from '../usecase/params/revision-comparison.query.js';
+import { RevisionComparisonV3Service } from '../usecase/revision-comparison.v3.service.js';
 import { TripBlockV3Service } from '../usecase/trip-block.v3.service.js';
 import { TripBlockIdParam } from '../usecase/params/trip-block-id.param.js';
 
 @Controller()
 @UseGuards(AuthGuard, RBACGuard)
 export class TripBlockV3Controller {
-    constructor(private readonly tripBlockV3Service: TripBlockV3Service) {}
+    constructor(
+        private readonly tripBlockV3Service: TripBlockV3Service,
+        private readonly revisionComparisonV3Service: RevisionComparisonV3Service,
+    ) {}
 
     /** `include=道筋` で結合する関連を、`fields[資源]=項目,項目` で返す列を選べる（docs/adr/0010-v3-include-and-fields.md） */
     @Get('/')
@@ -73,6 +79,19 @@ export class TripBlockV3Controller {
             tripDirection: query.tripDirection,
             stationId: query.stationId,
             bypassCache: wantsFreshRead({ cacheControl, pragma }),
+        });
+    }
+
+    /** 前のダイヤの列車ごとに、新しいダイヤの相手があるかを返す（管理画面用）。`/:id` より前に置く */
+    @Get('/revision-comparison')
+    @CacheControl(CACHE_CONTROL.REALTIME)
+    @RBAC(Role.EDITOR, Role.MANAGER)
+    async findRevisionComparison(
+        @Query() query: RevisionComparisonQuery,
+    ): Promise<RevisionComparisonDto> {
+        return this.revisionComparisonV3Service.find({
+            calendarId: query.calendarId,
+            tripDirection: query.tripDirection,
         });
     }
 

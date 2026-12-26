@@ -78,6 +78,7 @@ const TABLE: [AnyController, string, string][] = [
     ],
     [OperationV3Controller, 'findManyWithCurrentPosition', REALTIME],
     [OperationV3Controller, 'findOneWithCurrentPosition', REALTIME],
+    [TripBlockV3Controller, 'findRevisionComparison', REALTIME],
 ];
 
 /**
