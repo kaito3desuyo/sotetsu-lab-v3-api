@@ -205,6 +205,8 @@ describe('TripBlockV3Controller（書き込みの役割）', () => {
                 `calendarId=${ID}&tripDirection=2`,
             ],
             ['tripDirection が無い', `calendarId=${ID}`],
+            ['tripDirection が空文字', `calendarId=${ID}&tripDirection=`],
+            ['tripDirection が空白', `calendarId=${ID}&tripDirection=%20`],
         ])('%s と 422', async (_name, query) => {
             auth = { userId: 'u', role: Role.EDITOR, sessionId: null };
             const res = await request(app.getHttpServer()).get(url(query));
