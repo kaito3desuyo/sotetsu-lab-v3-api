@@ -2,8 +2,12 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import dayjs from 'dayjs';
 import { getDayOfWeek } from '../../../../core/utils/day-of-week.js';
-import { Repository, type SelectQueryBuilder } from 'typeorm';
-import { dayPatternOf } from '../../domain/calendar-rule.js';
+import {
+    Repository,
+    type EntityManager,
+    type SelectQueryBuilder,
+} from 'typeorm';
+import { dayPatternOf, type DayPattern } from '../../domain/calendar-rule.js';
 import type {
     HolidaySourceCalendar,
     HolidaySourceRow,
@@ -232,6 +236,37 @@ export class CalendarQuery {
     }
 
     /**
+     * 改正の前後を選ぶための定期ダイヤ（親が無く、臨時の設定も無い）。calendars だけを読む。
+     * 書き込みのトランザクションの中では接続が 1 本なので、manager を渡して同じ接続で読む
+     */
+    async findRegularsForRevision(manager?: EntityManager): Promise<
+        {
+            id: string;
+            dayPattern: DayPattern;
+            startDate: string | null;
+        }[]
+    > {
+        const repository = manager
+            ? manager.getRepository(CalendarModel)
+            : this.calendarRepository;
+        const models = await repository
+            .createQueryBuilder('calendar')
+            .select('calendar')
+            .where((qb) => this.notExistsSubQuery(qb, CalendarParentModel))
+            .andWhere((qb) =>
+                this.notExistsSubQuery(qb, CalendarSpecialSettingModel),
+            )
+            .orderBy('calendar.startDate', 'ASC')
+            .addOrderBy('calendar.id', 'ASC')
+            .getMany();
+        return models.map((model) => ({
+            id: model.id,
+            dayPattern: dayPatternOf(model),
+            startDate: model.startDate ?? null,
+        }));
+    }
+
+    /**
      * 祝日の突き合わせの元データ。期間が from〜to と重なる weekday・holiday の定期と、
      * その calendar_dates のうち from〜to の行
      */
@@ -305,16 +340,22 @@ export class CalendarQuery {
     /**
      * 定期の子のカレンダー id を昇順で返す。calendar_special_settings があれば臨時、無ければ運休日つき。
      */
-    async findChildCalendarIds(params: {
-        parentCalendarId: string;
-        kinds: ('special' | 'cancellable')[];
-    }): Promise<string[]> {
+    async findChildCalendarIds(
+        params: {
+            parentCalendarId: string;
+            kinds: ('special' | 'cancellable')[];
+        },
+        manager?: EntityManager,
+    ): Promise<string[]> {
         const { parentCalendarId, kinds } = params;
         if (kinds.length === 0) {
             return [];
         }
 
-        const rows = await this.calendarParentRepository
+        const parentRepository = manager
+            ? manager.getRepository(CalendarParentModel)
+            : this.calendarParentRepository;
+        const rows = await parentRepository
             .createQueryBuilder('parent')
             .select('parent.calendar_id', 'id')
             .addSelect('(setting.id IS NOT NULL)', 'special')
