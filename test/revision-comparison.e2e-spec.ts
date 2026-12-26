@@ -31,7 +31,10 @@ describe('改正の前後の列車の読み取り (e2e・手元の DB)', () => {
             calendarId: string;
             sourceId: string;
             /** 元の列車を複製して、新しい列車の id を返す。times も写す */
-            duplicate: (withTimes?: boolean) => Promise<string>;
+            duplicate: (
+                withTimes?: boolean,
+                reverse?: boolean,
+            ) => Promise<string>;
             keyOf: (tripId: string) => Promise<string>;
             /** 2 番目の times 行（途中の駅）を書き換える */
             updateMiddle: (tripId: string, set: string) => Promise<void>;
@@ -61,7 +64,7 @@ describe('改正の前後の列車の読み取り (e2e・手元の DB)', () => {
                 [calendarId],
             )) as { id: string }[];
 
-            const duplicate = async (withTimes = true) => {
+            const duplicate = async (withTimes = true, reverse = false) => {
                 const [{ id }] = (await runner.query(
                     `INSERT INTO trips (id, service_id, trip_number, trip_class_id, trip_name,
                         trip_direction, trip_block_id, depot_in, depot_out, calendar_id)
@@ -78,7 +81,8 @@ describe('改正の前後の列車の読み取り (e2e・手元の DB)', () => {
                          SELECT gen_random_uuid(), $2, station_id, stop_id, stop_sequence,
                             pickup_type, dropoff_type, arrival_days, arrival_time,
                             departure_days, departure_time
-                         FROM times WHERE trip_id = $1`,
+                         FROM times WHERE trip_id = $1
+                         ORDER BY stop_sequence ${reverse ? 'DESC' : 'ASC'}`,
                         [sourceId, id],
                     );
                 }
@@ -145,7 +149,7 @@ describe('改正の前後の列車の読み取り (e2e・手元の DB)', () => {
         const timeMutations: [string, string][] = [
             [
                 'stop_id',
-                `stop_id = CASE WHEN stop_id IS NULL THEN (SELECT id FROM stops LIMIT 1) ELSE NULL END`,
+                `stop_id = (SELECT id FROM stops WHERE id IS DISTINCT FROM times.stop_id LIMIT 1)`,
             ],
             ['pickup_type', 'pickup_type = pickup_type + 1'],
             ['dropoff_type', 'dropoff_type = dropoff_type + 1'],
@@ -305,6 +309,49 @@ describe('改正の前後の列車の読み取り (e2e・手元の DB)', () => {
                         noSql,
                     ),
                 ).toEqual([]);
+            },
+        );
+    });
+
+    it('駅の並びだけが違う列車は contentKey が違う', async () => {
+        await inRollback(async ({ runner, duplicate, keyOf, sourceId }) => {
+            const copy = await duplicate();
+            // 先頭 2 行の stop_sequence を入れ替える（一意制約を避けて仮の値を経由する）
+            const [a, b] = (await runner.query(
+                `SELECT id, stop_sequence FROM times WHERE trip_id = $1
+                 ORDER BY stop_sequence LIMIT 2`,
+                [copy],
+            )) as { id: string; stop_sequence: number }[];
+            await runner.query(
+                'UPDATE times SET stop_sequence = -1 WHERE id = $1',
+                [a.id],
+            );
+            await runner.query(
+                'UPDATE times SET stop_sequence = $2 WHERE id = $1',
+                [b.id, a.stop_sequence],
+            );
+            await runner.query(
+                'UPDATE times SET stop_sequence = $2 WHERE id = $1',
+                [a.id, b.stop_sequence],
+            );
+            expect(await keyOf(copy)).not.toBe(await keyOf(sourceId));
+        });
+    });
+
+    it('times を逆の順で入れても、stop_sequence が同じなら key も始発も同じ', async () => {
+        await inRollback(
+            async ({ manager, query, calendarId, duplicate, sourceId }) => {
+                const copy = await duplicate(true, true);
+                const trips = await query.findMany(
+                    { calendarIds: [calendarId] },
+                    manager,
+                );
+                const pick = (id: string) => {
+                    const { contentKey, firstStationId, firstDays, firstTime } =
+                        trips.find((t) => t.tripId === id)!;
+                    return { contentKey, firstStationId, firstDays, firstTime };
+                };
+                expect(pick(copy)).toEqual(pick(sourceId));
             },
         );
     });
