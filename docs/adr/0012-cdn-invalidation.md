@@ -2,7 +2,7 @@
 
 - **日時**: 2026-10-27
 - **Agent**: claude-sonnet-5-5
-- **ステータス**: 採用済み（本番へのデプロイ前）
+- **ステータス**: 採用済み。ダイヤの書き込みで失効させる回数は ADR-0037 で変えた（2026-12-27）
 - **ブランチ**: feature/cdn-invalidation
 - **spec**: docs/superpowers/specs/2026-10-27-cdn-invalidation-design.md
 
