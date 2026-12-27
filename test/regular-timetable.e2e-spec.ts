@@ -1,4 +1,5 @@
 import { DataSource, QueryRunner } from 'typeorm';
+import { fakeCdnInvalidation, fakeSharedCache } from './fake-caches.js';
 import { DataSourceConfig } from '../src/core/configs/database.config.js';
 import { UseCaseError } from '../src/core/classes/custom-error.js';
 import { dayPatternOf } from '../src/libs/calendar/domain/calendar-rule.js';
@@ -76,8 +77,8 @@ describe('定期ダイヤの改正 (e2e・手元の DB)', () => {
         try {
             const { manager } = runner;
             let signals = 0;
-            const cdn = { invalidate: async () => undefined } as never;
-            const shared = { invalidate: async () => undefined } as never;
+            const cdn = fakeCdnInvalidation();
+            const shared = fakeSharedCache();
             const socket = {
                 send: async () => {
                     signals += 1;

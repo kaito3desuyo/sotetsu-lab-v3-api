@@ -6,6 +6,7 @@ import { CalendarLibsModule } from '../calendar/calendar.libs.module.js';
 import { OperationLibsModule } from '../operation/operation.libs.module.js';
 import { TripBlockLibsModule } from './trip-block.libs.module.js';
 import { TripBlockV3Controller } from './presentation/trip-block.v3.controller.js';
+import { RevisionComparisonV3Service } from './usecase/revision-comparison.v3.service.js';
 import { TripBlockV3Service } from './usecase/trip-block.v3.service.js';
 
 @Module({
@@ -18,6 +19,6 @@ import { TripBlockV3Service } from './usecase/trip-block.v3.service.js';
         SharedCacheModule,
     ],
     controllers: [TripBlockV3Controller],
-    providers: [TripBlockV3Service],
+    providers: [TripBlockV3Service, RevisionComparisonV3Service],
 })
 export class TripBlockV3Module {}
