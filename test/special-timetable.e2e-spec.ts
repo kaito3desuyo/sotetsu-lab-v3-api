@@ -1,4 +1,5 @@
 import { DataSource, EntityManager, QueryRunner } from 'typeorm';
+import { fakeCdnInvalidation, fakeSharedCache } from './fake-caches.js';
 import { DataSourceConfig } from '../src/core/configs/database.config.js';
 import { RegularCalendar } from '../src/libs/calendar/domain/calendar.domain.js';
 import { TimetablePolicy } from '../src/libs/calendar/domain/timetable-policy.domain.js';
@@ -42,11 +43,9 @@ function operationsServiceOn(
         loader,
         tripCommand,
         new OperationCommand(),
-        new TimetableCommitEffects(
-            { invalidate: async () => undefined } as never,
-            { invalidate: async () => undefined } as never,
-            { send: async () => undefined } as never,
-        ),
+        new TimetableCommitEffects(fakeCdnInvalidation(), fakeSharedCache(), {
+            send: async () => undefined,
+        } as never),
     );
 }
 
@@ -106,14 +105,8 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 loader,
                 tripCommand,
                 new SpecialTimetableQuery(manager.getRepository(CalendarModel)),
-                {
-                    invalidate: async ({ tags }: { tags: string[] }) => {
-                        invalidated.push(tags);
-                    },
-                } as never,
-                {
-                    invalidate: async () => undefined,
-                } as never,
+                fakeCdnInvalidation((tags) => invalidated.push(tags)),
+                fakeSharedCache(),
                 {
                     send: async () => {
                         signals += 1;
@@ -132,12 +125,8 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 tripCommand,
                 new CalendarDateCommand(),
                 new TimetableCommitEffects(
-                    {
-                        invalidate: async ({ tags }: { tags: string[] }) => {
-                            invalidated.push(tags);
-                        },
-                    } as never,
-                    { invalidate: async () => undefined } as never,
+                    fakeCdnInvalidation((tags) => invalidated.push(tags)),
+                    fakeSharedCache(),
                     {
                         send: async () => {
                             signals += 1;
@@ -350,8 +339,8 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 loader,
                 tripCommand,
                 new SpecialTimetableQuery(manager.getRepository(CalendarModel)),
-                { invalidate: async () => undefined } as never,
-                { invalidate: async () => undefined } as never,
+                fakeCdnInvalidation(),
+                fakeSharedCache(),
                 { send: async () => undefined } as never,
                 new OperationCommand(),
             );
@@ -520,8 +509,8 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 loader,
                 tripCommand,
                 new SpecialTimetableQuery(manager.getRepository(CalendarModel)),
-                { invalidate: async () => undefined } as never,
-                { invalidate: async () => undefined } as never,
+                fakeCdnInvalidation(),
+                fakeSharedCache(),
                 { send: async () => undefined } as never,
                 new OperationCommand(),
             );
@@ -614,12 +603,8 @@ describe('臨時ダイヤの書き込み (e2e・手元の DB)', () => {
                 loader,
                 tripCommand,
                 new SpecialTimetableQuery(manager.getRepository(CalendarModel)),
-                {
-                    invalidate: async ({ tags }: { tags: string[] }) => {
-                        invalidated.push(tags);
-                    },
-                } as never,
-                { invalidate: async () => undefined } as never,
+                fakeCdnInvalidation((tags) => invalidated.push(tags)),
+                fakeSharedCache(),
                 { send: async () => undefined } as never,
                 new OperationCommand(),
             );

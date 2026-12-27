@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { DataSource, QueryRunner } from 'typeorm';
+import { fakeCdnInvalidation, fakeSharedCache } from './fake-caches.js';
 import { DataSourceConfig } from '../src/core/configs/database.config.js';
 import { CalendarCancellationSourceModel } from '../src/libs/calendar/infrastructure/models/calendar-cancellation-source.model.js';
 import { CalendarDateModel } from '../src/libs/calendar/infrastructure/models/calendar-date.model.js';
@@ -88,7 +89,8 @@ describe('前のダイヤへの写しの競り合い (e2e・手元の DB・コ�
     }
 
     function build(dataSource: DataSource) {
-        const noop = { invalidate: async () => undefined } as never;
+        const cdn = fakeCdnInvalidation();
+        const shared = fakeSharedCache();
         const calendarQuery = new CalendarQuery(
             dataSource.getRepository(CalendarModel),
             dataSource.getRepository(CalendarDateModel),
@@ -106,8 +108,8 @@ describe('前のダイヤへの写しの競り合い (e2e・手元の DB・コ�
             new TripBlockQuery(dataSource.getRepository(TripBlockModel)),
             new TripBlockCommand(dataSource.getRepository(TripBlockModel)),
             new OperationQuery(dataSource.getRepository(OperationModel)),
-            noop,
-            noop,
+            cdn,
+            shared,
             { send: async () => undefined } as never,
             dataSource,
         );

@@ -1,4 +1,5 @@
 import { DataSource } from 'typeorm';
+import { fakeCdnInvalidation, fakeSharedCache } from './fake-caches.js';
 import { DataSourceConfig } from '../src/core/configs/database.config.js';
 import { RegularCalendar } from '../src/libs/calendar/domain/calendar.domain.js';
 import { CalendarDateModel } from '../src/libs/calendar/infrastructure/models/calendar-date.model.js';
@@ -86,8 +87,8 @@ describe('列車の取得: 運休日つきの束ねと複数ダイヤ (e2e・手
                 loader,
                 tripCommand,
                 new SpecialTimetableQuery(manager.getRepository(CalendarModel)),
-                { invalidate: async () => undefined } as never,
-                { invalidate: async () => undefined } as never,
+                fakeCdnInvalidation(),
+                fakeSharedCache(),
                 { send: async () => undefined } as never,
                 new OperationCommand(),
             );

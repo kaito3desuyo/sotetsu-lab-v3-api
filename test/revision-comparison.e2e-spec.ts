@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { DataSource, EntityManager, QueryRunner } from 'typeorm';
+import { fakeCdnInvalidation, fakeSharedCache } from './fake-caches.js';
 import { DataSourceConfig } from '../src/core/configs/database.config.js';
 import { CalendarCancellationSourceModel } from '../src/libs/calendar/infrastructure/models/calendar-cancellation-source.model.js';
 import { CalendarDateModel } from '../src/libs/calendar/infrastructure/models/calendar-date.model.js';
@@ -554,8 +555,8 @@ describe('前のダイヤとの照合を通しで流す (e2e・手元の DB)', (
         await runner.startTransaction();
         try {
             const { manager } = runner;
-            const cdn = { invalidate: async () => undefined } as never;
-            const shared = { invalidate: async () => undefined } as never;
+            const cdn = fakeCdnInvalidation();
+            const shared = fakeSharedCache();
             const socket = { send: async () => undefined } as never;
             const txDataSource = {
                 // 外側のロールバックするトランザクションに乗る
