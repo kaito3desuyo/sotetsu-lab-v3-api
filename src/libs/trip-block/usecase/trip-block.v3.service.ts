@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { CdnInvalidation } from '../../../core/modules/cdn-invalidation/cdn-invalidation.js';
+import { invalidateAfterWrite } from '../../../core/modules/cdn-invalidation/invalidate-after-write.js';
 import { calendarCacheTags } from '../../../core/modules/cdn-invalidation/cache-tags.js';
 import { SharedCache } from '../../../core/modules/shared-cache/shared-cache.js';
 import { selectionCacheKey } from '../../../core/modules/shared-cache/bypass.js';
@@ -96,11 +97,11 @@ export class TripBlockV3Service {
     async #invalidateCalendars(
         calendarIds: readonly (string | null | undefined)[],
     ): Promise<void> {
-        const tags = calendarCacheTags(calendarIds);
-        await Promise.all([
-            this.cdnInvalidation.invalidate({ tags }),
-            this.sharedCache.invalidate({ tags }),
-        ]);
+        await invalidateAfterWrite({
+            cdnInvalidation: this.cdnInvalidation,
+            sharedCache: this.sharedCache,
+            tags: calendarCacheTags(calendarIds),
+        });
     }
 
     /**

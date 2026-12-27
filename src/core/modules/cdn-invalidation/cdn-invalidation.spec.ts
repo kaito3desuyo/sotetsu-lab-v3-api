@@ -79,7 +79,7 @@ describe('CdnInvalidation', () => {
         send.mockRejectedValue(new Error('AccessDenied'));
         await expect(
             new CdnInvalidation(client).invalidate({ tags: ['calendar:a'] }),
-        ).resolves.toBeUndefined();
+        ).resolves.toBe(false);
         expect(warn).toHaveBeenCalledTimes(1);
     });
 
@@ -92,7 +92,7 @@ describe('CdnInvalidation', () => {
 
         await expect(
             new CdnInvalidation(client).invalidate({ tags: brokenTags }),
-        ).resolves.toBeUndefined();
+        ).resolves.toBe(false);
         expect(warn).toHaveBeenCalledTimes(1);
         expect(send).not.toHaveBeenCalled();
     });

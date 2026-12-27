@@ -1,6 +1,7 @@
 import { Reflector } from '@nestjs/core';
 import { AgencyV3Controller } from '../../../libs/agency/presentation/agency.v3.controller.js';
 import { CalendarDateV3Controller } from '../../../libs/calendar/presentation/calendar-date.v3.controller.js';
+import { CalendarRecentWriteV3Controller } from '../../../libs/calendar/presentation/calendar-recent-write.v3.controller.js';
 import { CalendarV3Controller } from '../../../libs/calendar/presentation/calendar.v3.controller.js';
 import { FormationV3Controller } from '../../../libs/formation/presentation/formation.v3.controller.js';
 import { OperationSightingV3Controller } from '../../../libs/operation-sighting/presentation/operation-sighting.v3.controller.js';
@@ -39,6 +40,7 @@ const TABLE: [AnyController, string, string][] = [
     [CalendarV3Controller, 'findMany', MASTER],
     [CalendarV3Controller, 'findOne', MASTER],
     [CalendarV3Controller, 'findHolidays', REALTIME],
+    [CalendarRecentWriteV3Controller, 'findRecentWrite', REALTIME],
     // B 日付つきマスタ
     [CalendarV3Controller, 'findOneBySpecificDate', MASTER],
     [CalendarV3Controller, 'findManyActiveBySpecificDate', MASTER],
@@ -96,8 +98,8 @@ const read = (controller: AnyController, method: string) =>
     );
 
 describe('v3 GET の Cache-Control', () => {
-    it('表は 35 本', () => {
-        expect(TABLE).toHaveLength(35);
+    it('表は 36 本', () => {
+        expect(TABLE).toHaveLength(36);
     });
 
     it.each(TABLE.map(([c, m, v]) => [`${c.name}.${m}`, c, m, v] as const))(

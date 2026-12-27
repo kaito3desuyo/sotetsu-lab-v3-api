@@ -567,6 +567,101 @@ describe('SharedCache', () => {
         expect(send).not.toHaveBeenCalled();
     });
 
+    describe('書き込みの時刻', () => {
+        const NOW = new Date('2026-11-25T00:00:00Z').getTime();
+
+        it('invalidateAfterWrite は版を上げて時刻を残し、前の時刻をタグごとに返す', async () => {
+            send.mockImplementation(async (command: UpdateItemCommand) =>
+                command.input.Key?.pk.S === 'tag#calendar:a'
+                    ? { Attributes: { writtenAt: { N: '123' } } }
+                    : { Attributes: { version: { N: '4' } } },
+            );
+            await expect(
+                new SharedCache(client).invalidateAfterWrite({
+                    tags: ['calendar:a', 'calendar:b', 'calendar:a'],
+                    now: NOW,
+                }),
+            ).resolves.toEqual(new Map([['calendar:a', 123]]));
+
+            const updates = sent(UpdateItemCommand);
+            expect(updates).toHaveLength(2);
+            expect(updates[0].input).toEqual({
+                TableName: TABLE,
+                Key: { pk: { S: 'tag#calendar:a' } },
+                UpdateExpression: 'SET writtenAt = :now ADD version :one',
+                ExpressionAttributeValues: {
+                    ':now': { N: String(NOW) },
+                    ':one': { N: '1' },
+                },
+                ReturnValues: 'UPDATED_OLD',
+            });
+        });
+
+        it('invalidateAfterWrite は失敗したタグを除いて返し、アラームが数える文言で warn する', async () => {
+            failWith.update = new Error('down');
+            await expect(
+                new SharedCache(client).invalidateAfterWrite({
+                    tags: ['calendar:a'],
+                    now: NOW,
+                }),
+            ).resolves.toEqual(new Map());
+            expect(warn).toHaveBeenCalledWith(
+                expect.stringContaining(SHARED_CACHE_INVALIDATE_FAILED_MESSAGE),
+            );
+        });
+
+        it('forgetWrite は時刻だけを消し、失敗しても reject しない', async () => {
+            const cache = new SharedCache(client);
+            await cache.forgetWrite({ tags: ['calendar:a'] });
+            expect(sent(UpdateItemCommand)[0].input).toEqual({
+                TableName: TABLE,
+                Key: { pk: { S: 'tag#calendar:a' } },
+                UpdateExpression: 'REMOVE writtenAt',
+            });
+            failWith.update = new Error('down');
+            await expect(
+                cache.forgetWrite({ tags: ['calendar:a'] }),
+            ).resolves.toBeUndefined();
+        });
+
+        it('isWrittenSince は、どれかのタグが since より後に書かれていれば true（強い整合性で読む）', async () => {
+            store.set('tag#calendar:a', {
+                pk: { S: 'tag#calendar:a' },
+                writtenAt: { N: '100' },
+            });
+            store.set('tag#calendar:b', { pk: { S: 'tag#calendar:b' } });
+            const cache = new SharedCache(client);
+            const ask = (tags: string[], since: number) =>
+                cache.isWrittenSince({ tags, since });
+
+            await expect(ask(['calendar:a', 'calendar:b'], 99)).resolves.toBe(
+                true,
+            );
+            await expect(ask(['calendar:a', 'calendar:b'], 100)).resolves.toBe(
+                false,
+            );
+            await expect(ask(['calendar:b', 'calendar:c'], 0)).resolves.toBe(
+                false,
+            );
+            expect(
+                sent(BatchGetItemCommand)[0].input.RequestItems?.[TABLE]
+                    ?.ConsistentRead,
+            ).toBe(true);
+        });
+
+        it('isWrittenSince は読めなければ true、テーブルが無ければ false', async () => {
+            const cache = new SharedCache(client);
+            failWith.batchGet = new Error('down');
+            await expect(
+                cache.isWrittenSince({ tags: ['calendar:a'], since: 0 }),
+            ).resolves.toBe(true);
+            process.env.SHARED_CACHE_TABLE_NAME = '';
+            await expect(
+                cache.isWrittenSince({ tags: ['calendar:a'], since: 0 }),
+            ).resolves.toBe(false);
+        });
+    });
+
     it('load が失敗したら reject し、何も置かない', async () => {
         const cache = new SharedCache(client);
         await expect(

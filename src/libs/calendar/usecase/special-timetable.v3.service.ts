@@ -4,6 +4,7 @@ import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { UnexpectedError } from '../../../core/classes/unexpected-error.js';
 import { calendarCacheTags } from '../../../core/modules/cdn-invalidation/cache-tags.js';
 import { CdnInvalidation } from '../../../core/modules/cdn-invalidation/cdn-invalidation.js';
+import { invalidateAfterWrite } from '../../../core/modules/cdn-invalidation/invalidate-after-write.js';
 import { SharedCache } from '../../../core/modules/shared-cache/shared-cache.js';
 import { SocketSignal } from '../../../core/modules/socket-signal/socket-signal.js';
 import { OperationsDtoBuilder } from '../../operation/infrastructure/builders/operation.dto.builder.js';
@@ -263,8 +264,11 @@ export class SpecialTimetableV3Service {
     async #afterCommit(changes: TimetableChanges): Promise<void> {
         const tags = calendarCacheTags(changes.touchedCalendarIds);
         await Promise.all([
-            this.cdnInvalidation.invalidate({ tags }),
-            this.sharedCache.invalidate({ tags }),
+            invalidateAfterWrite({
+                cdnInvalidation: this.cdnInvalidation,
+                sharedCache: this.sharedCache,
+                tags,
+            }),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
     }

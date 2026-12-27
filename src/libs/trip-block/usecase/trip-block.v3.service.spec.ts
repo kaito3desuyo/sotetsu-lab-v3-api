@@ -35,7 +35,8 @@ const mockSignalSend = vi.fn() as AnyMock;
 const mockInvalidate = vi.fn() as AnyMock;
 const mockSharedCache = {
     getOrLoad: vi.fn() as AnyMock,
-    invalidate: vi.fn() as AnyMock,
+    invalidateAfterWrite: vi.fn() as AnyMock,
+    forgetWrite: vi.fn(async () => undefined) as AnyMock,
 };
 
 const mockCalendarQuery = {
@@ -89,7 +90,7 @@ describe('TripBlockV3Service - findManyByFilter', () => {
         mockSharedCache.getOrLoad.mockImplementation(
             (params: { load: () => Promise<unknown> }) => params.load(),
         );
-        mockSharedCache.invalidate.mockResolvedValue(undefined);
+        mockSharedCache.invalidateAfterWrite.mockResolvedValue(new Map());
         mockCalendarQuery.findChildCalendarIds.mockResolvedValue([]);
         mockTripBlockQuery.findOneTripBlockByTripBlockId.mockResolvedValue(
             null,
@@ -409,7 +410,7 @@ describe('TripBlockV3Service - findOneById の include・fields', () => {
         mockSharedCache.getOrLoad.mockImplementation(
             (params: { load: () => Promise<unknown> }) => params.load(),
         );
-        mockSharedCache.invalidate.mockResolvedValue(undefined);
+        mockSharedCache.invalidateAfterWrite.mockResolvedValue(new Map());
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 TripBlockV3Service,
@@ -489,7 +490,7 @@ describe('TripBlockV3Service - 次の運用の検め', () => {
         mockSharedCache.getOrLoad.mockImplementation(
             (params: { load: () => Promise<unknown> }) => params.load(),
         );
-        mockSharedCache.invalidate.mockResolvedValue(undefined);
+        mockSharedCache.invalidateAfterWrite.mockResolvedValue(new Map());
         mockTripBlockQuery.findOneTripBlockByTripBlockId.mockResolvedValue(
             null,
         );
@@ -797,7 +798,7 @@ describe('TripBlockV3Service - 保存を socket に知らせる', () => {
         mockSharedCache.getOrLoad.mockImplementation(
             (params: { load: () => Promise<unknown> }) => params.load(),
         );
-        mockSharedCache.invalidate.mockResolvedValue(undefined);
+        mockSharedCache.invalidateAfterWrite.mockResolvedValue(new Map());
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 TripBlockV3Service,
@@ -944,8 +945,8 @@ describe('TripBlockV3Service - 書き込みで画面の CDN キャッシュを�
         mockSharedCache.getOrLoad.mockImplementation(
             (params: { load: () => Promise<unknown> }) => params.load(),
         );
-        mockSharedCache.invalidate.mockResolvedValue(undefined);
-        mockInvalidate.mockResolvedValue(undefined);
+        mockSharedCache.invalidateAfterWrite.mockResolvedValue(new Map());
+        mockInvalidate.mockResolvedValue(true);
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 TripBlockV3Service,
@@ -1008,9 +1009,6 @@ describe('TripBlockV3Service - 書き込みで画面の CDN キャッシュを�
             { trips: [{ calendarId: 'cal-a' }, { calendarId: 'cal-b' }] },
         ] as never);
         expect(tagsOf()).toEqual(['calendar:cal-a', 'calendar:cal-b']);
-        expect(mockInvalidate.mock.invocationCallOrder[0]).toBeLessThan(
-            mockSignalSend.mock.invocationCallOrder[0],
-        );
     });
 
     it('書いたら同じタグで sharedCache.invalidate も呼ぶ', async () => {
@@ -1021,9 +1019,11 @@ describe('TripBlockV3Service - 書き込みで画面の CDN キャッシュを�
         await service.createManyTripBlocks([
             { trips: [{ calendarId: 'cal-a' }, { calendarId: 'cal-b' }] },
         ] as never);
-        expect(mockSharedCache.invalidate).toHaveBeenCalledTimes(1);
+        expect(mockSharedCache.invalidateAfterWrite).toHaveBeenCalledTimes(1);
         expect(
-            [...mockSharedCache.invalidate.mock.calls[0][0].tags].sort(),
+            [
+                ...mockSharedCache.invalidateAfterWrite.mock.calls[0][0].tags,
+            ].sort(),
         ).toEqual(tagsOf());
     });
 
@@ -1245,13 +1245,13 @@ describe('TripBlockV3Service - 書き込みで画面の CDN キャッシュを�
         expect(tagsOf()).toEqual(['calendar:cal-from', 'calendar:cal-to']);
     });
 
-    it('addTripToTripBlock の列車の calendarId がすべて null なら tags: [] で呼ぶ', async () => {
+    it('addTripToTripBlock の列車の calendarId がすべて null なら CDN を捨てない', async () => {
         setupAdd([null], [null]);
         await service.addTripToTripBlock({
             id: 'to',
             dto: { tripId: 't1' } as never,
         });
-        expect(mockInvalidate).toHaveBeenCalledWith({ tags: [] });
+        expect(mockInvalidate).not.toHaveBeenCalled();
     });
 
     it('addTripToTripBlock が見つからなければ捨てない', async () => {
@@ -1297,8 +1297,10 @@ describe('TripBlockV3Service - 書き込みで画面の CDN キャッシュを�
     );
 
     const sharedTagsOf = () => {
-        expect(mockSharedCache.invalidate).toHaveBeenCalledTimes(1);
-        return [...mockSharedCache.invalidate.mock.calls[0][0].tags].sort();
+        expect(mockSharedCache.invalidateAfterWrite).toHaveBeenCalledTimes(1);
+        return [
+            ...mockSharedCache.invalidateAfterWrite.mock.calls[0][0].tags,
+        ].sort();
     };
 
     it('replaceOneTripBlock は CDN と同じタグで sharedCache.invalidate も呼ぶ', async () => {
@@ -1365,7 +1367,7 @@ describe('TripBlockV3Service - 書き込みで画面の CDN キャッシュを�
                 dto: { trips: [{ calendarId: 'cal-new' }] } as never,
             }),
         ).rejects.toThrow('db');
-        expect(mockSharedCache.invalidate).not.toHaveBeenCalled();
+        expect(mockSharedCache.invalidateAfterWrite).not.toHaveBeenCalled();
     });
 
     it('deleteTripFromTripBlock が見つからなければ捨てない', async () => {
@@ -1502,10 +1504,11 @@ describe('TripBlockV3Service - 書き込みを臨時ダイヤの書き込みと�
         vi.spyOn(NextOperationPolicy, 'validate').mockImplementation(
             () => undefined,
         );
-        mockSharedCache.invalidate.mockResolvedValue(undefined);
-        mockInvalidate.mockImplementation(async () => {
+        mockSharedCache.invalidateAfterWrite.mockImplementation(async () => {
             txCalls.push('invalidate');
+            return new Map();
         });
+        mockInvalidate.mockResolvedValue(true);
         mockSignalSend.mockImplementation(async () => {
             txCalls.push('signal');
         });

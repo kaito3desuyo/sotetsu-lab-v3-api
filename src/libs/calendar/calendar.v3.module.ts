@@ -8,6 +8,7 @@ import { TripLibsModule } from '../trip/trip.libs.module.js';
 import { CalendarLibsModule } from './calendar.libs.module.js';
 import { CalendarModel } from './infrastructure/models/calendar.model.js';
 import { SpecialTimetableQuery } from './infrastructure/queries/special-timetable.query.js';
+import { CalendarRecentWriteV3Controller } from './presentation/calendar-recent-write.v3.controller.js';
 import { CalendarV3Controller } from './presentation/calendar.v3.controller.js';
 import { CalendarV3Service } from './usecase/calendar.v3.service.js';
 import { CalendarDatesV3Service } from './usecase/calendar-dates.v3.service.js';
@@ -27,7 +28,8 @@ import { SpecialTimetableV3Service } from './usecase/special-timetable.v3.servic
         SharedCacheModule,
         SocketSignalModule,
     ],
-    controllers: [CalendarV3Controller],
+    // recent-write は、認証の付く CalendarV3Controller の `/:id` より先に当てる
+    controllers: [CalendarRecentWriteV3Controller, CalendarV3Controller],
     providers: [
         CalendarV3Service,
         SpecialTimetableV3Service,

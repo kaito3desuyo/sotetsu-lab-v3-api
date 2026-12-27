@@ -271,6 +271,108 @@ export class SharedCache {
         return this.#bump([`ns#${params.namespace}`]);
     }
 
+    /**
+     * タグを捨て、書き込んだ時刻を残す。返すのは、タグごとの前の書き込みの時刻（ミリ秒）。
+     * 初めて書くタグと、更新に失敗したタグは入らない。reject しない
+     */
+    async invalidateAfterWrite(params: {
+        tags: readonly string[];
+        now: number;
+    }): Promise<Map<string, number>> {
+        const previous = new Map<string, number>();
+        const table = process.env.SHARED_CACHE_TABLE_NAME;
+        if (!table) {
+            return previous;
+        }
+        await Promise.all(
+            [...new Set(params.tags)].map(async (tag) => {
+                try {
+                    const result = await this.#client.send(
+                        new UpdateItemCommand({
+                            TableName: table,
+                            Key: { pk: { S: `tag#${tag}` } },
+                            UpdateExpression:
+                                'SET writtenAt = :now ADD version :one',
+                            ExpressionAttributeValues: {
+                                ':now': { N: String(params.now) },
+                                ':one': { N: '1' },
+                            },
+                            ReturnValues: 'UPDATED_OLD',
+                        }),
+                        {
+                            abortSignal: AbortSignal.timeout(
+                                SHARED_CACHE_SEND_TIMEOUT_MS,
+                            ),
+                        },
+                    );
+                    const writtenAt = result.Attributes?.writtenAt?.N;
+                    if (writtenAt !== undefined) {
+                        previous.set(tag, Number(writtenAt));
+                    }
+                } catch (e) {
+                    this.#warnInvalidateFailed(e);
+                }
+            }),
+        );
+        return previous;
+    }
+
+    /** 残した書き込みの時刻を消す（次の書き込みを「最初の 1 回」に戻す）。reject しない */
+    async forgetWrite(params: { tags: readonly string[] }): Promise<void> {
+        const table = process.env.SHARED_CACHE_TABLE_NAME;
+        if (!table) {
+            return;
+        }
+        await Promise.all(
+            [...new Set(params.tags)].map(async (tag) => {
+                try {
+                    await this.#client.send(
+                        new UpdateItemCommand({
+                            TableName: table,
+                            Key: { pk: { S: `tag#${tag}` } },
+                            UpdateExpression: 'REMOVE writtenAt',
+                        }),
+                        {
+                            abortSignal: AbortSignal.timeout(
+                                SHARED_CACHE_SEND_TIMEOUT_MS,
+                            ),
+                        },
+                    );
+                } catch (e) {
+                    this.#warn('書き込みの時刻の取り消し', e);
+                }
+            }),
+        );
+    }
+
+    /**
+     * どれかのタグが since（ミリ秒）より後に書かれたか。
+     * 読めないときは true（画面を短く置く側に倒す）。テーブルが無ければ時刻を残していないので false
+     */
+    async isWrittenSince(params: {
+        tags: readonly string[];
+        since: number;
+    }): Promise<boolean> {
+        const table = process.env.SHARED_CACHE_TABLE_NAME;
+        const tags = [...new Set(params.tags)];
+        if (!table || tags.length === 0) {
+            return false;
+        }
+        try {
+            const items = await this.#batchGet(
+                table,
+                tags.map((tag) => `tag#${tag}`),
+                { consistentRead: true },
+            );
+            return [...items.values()].some(
+                (item) => Number(item.writtenAt?.N ?? '0') > params.since,
+            );
+        } catch (e) {
+            this.#warn('書き込みの時刻の読み出し', e);
+            return true;
+        }
+    }
+
     async #bump(pks: readonly string[]): Promise<boolean> {
         // env の読み取りも含め、何が起きても reject しない（書き込みを失敗にしないため）
         try {
@@ -297,22 +399,32 @@ export class SharedCache {
             );
             return true;
         } catch (e) {
-            const error = e instanceof Error ? e : new Error(String(e));
-            this.#logger.warn(
-                `${SHARED_CACHE_INVALIDATE_FAILED_MESSAGE}: ${error.name} ${error.message}`,
-            );
+            this.#warnInvalidateFailed(e);
             return false;
         }
+    }
+
+    #warnInvalidateFailed(e: unknown): void {
+        const error = e instanceof Error ? e : new Error(String(e));
+        this.#logger.warn(
+            `${SHARED_CACHE_INVALIDATE_FAILED_MESSAGE}: ${error.name} ${error.message}`,
+        );
     }
 
     async #batchGet(
         table: string,
         pks: readonly string[],
+        options: { consistentRead?: boolean } = {},
     ): Promise<Map<string, Item>> {
         const result = await this.#client.send(
             new BatchGetItemCommand({
                 RequestItems: {
-                    [table]: { Keys: pks.map((pk) => ({ pk: { S: pk } })) },
+                    [table]: {
+                        Keys: pks.map((pk) => ({ pk: { S: pk } })),
+                        ...(options.consistentRead && {
+                            ConsistentRead: true,
+                        }),
+                    },
                 },
             }),
             { abortSignal: AbortSignal.timeout(SHARED_CACHE_SEND_TIMEOUT_MS) },
