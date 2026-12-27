@@ -70,7 +70,10 @@ describe('RevisionComparisonV3Service', () => {
     const tripBlockCommand = { bulkCreate: vi.fn() };
     const operationQuery = { findCalendarIdByOperationIds: vi.fn() };
     const cdnInvalidation = { invalidate: vi.fn() };
-    const sharedCache = { invalidate: vi.fn() };
+    const sharedCache = {
+        invalidateAfterWrite: vi.fn(),
+        forgetWrite: vi.fn(),
+    };
     const socketSignal = { send: vi.fn() };
     // 呼ばれた順（トランザクションの開始・SQL・コミット・失効）を見る
     const events: string[] = [];
@@ -164,9 +167,11 @@ describe('RevisionComparisonV3Service', () => {
         );
         cdnInvalidation.invalidate.mockImplementation(async () => {
             events.push('cdn');
+            return true;
         });
-        sharedCache.invalidate.mockImplementation(async () => {
+        sharedCache.invalidateAfterWrite.mockImplementation(async () => {
             events.push('sharedCache');
+            return new Map();
         });
         socketSignal.send.mockImplementation(async () => {
             events.push('socket');
@@ -435,7 +440,7 @@ describe('RevisionComparisonV3Service', () => {
         const expectNothingWritten = () => {
             expect(tripBlockCommand.bulkCreate).not.toHaveBeenCalled();
             expect(cdnInvalidation.invalidate).not.toHaveBeenCalled();
-            expect(sharedCache.invalidate).not.toHaveBeenCalled();
+            expect(sharedCache.invalidateAfterWrite).not.toHaveBeenCalled();
             expect(socketSignal.send).not.toHaveBeenCalled();
         };
 
@@ -506,8 +511,9 @@ describe('RevisionComparisonV3Service', () => {
             expect(cdnInvalidation.invalidate).toHaveBeenCalledWith({
                 tags: ['calendar:new-cal'],
             });
-            expect(sharedCache.invalidate).toHaveBeenCalledWith({
+            expect(sharedCache.invalidateAfterWrite).toHaveBeenCalledWith({
                 tags: ['calendar:new-cal'],
+                now: expect.any(Number),
             });
             expect(socketSignal.send).toHaveBeenCalledWith({
                 type: 'timetable',
@@ -518,6 +524,16 @@ describe('RevisionComparisonV3Service', () => {
                 expect(events.indexOf(name)).toBeGreaterThan(commit);
             }
             expect(result).toEqual({ id: 'new-block', trips: [] });
+        });
+
+        it('続けて写している間は、CDN を捨てず共有キャッシュだけを捨てる', async () => {
+            sharedCache.invalidateAfterWrite.mockResolvedValue(
+                new Map([['calendar:new-cal', Date.now() - 1000]]),
+            );
+            await service.copy(params());
+
+            expect(sharedCache.invalidateAfterWrite).toHaveBeenCalledTimes(1);
+            expect(cdnInvalidation.invalidate).not.toHaveBeenCalled();
         });
 
         it('グループの一部だけを指定すると、その列車だけを 1 つの新しいグループに入れる', async () => {
@@ -859,7 +875,7 @@ describe('RevisionComparisonV3Service', () => {
             tripBlockCommand.bulkCreate.mockRejectedValue(new Error('db'));
             await expect(service.copy(params())).rejects.toThrowError('db');
             expect(cdnInvalidation.invalidate).not.toHaveBeenCalled();
-            expect(sharedCache.invalidate).not.toHaveBeenCalled();
+            expect(sharedCache.invalidateAfterWrite).not.toHaveBeenCalled();
             expect(socketSignal.send).not.toHaveBeenCalled();
             expect(events).not.toContain('commit');
         });

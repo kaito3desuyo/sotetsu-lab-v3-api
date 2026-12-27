@@ -99,8 +99,8 @@ const read = (controller: AnyController, method: string) =>
     );
 
 describe('v3 GET の Cache-Control', () => {
-    it('表は 36 本', () => {
-        expect(TABLE).toHaveLength(36);
+    it('表は 37 本', () => {
+        expect(TABLE).toHaveLength(37);
     });
 
     it.each(TABLE.map(([c, m, v]) => [`${c.name}.${m}`, c, m, v] as const))(

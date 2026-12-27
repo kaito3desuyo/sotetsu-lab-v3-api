@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { calendarCacheTags } from '../../../core/modules/cdn-invalidation/cache-tags.js';
 import { CdnInvalidation } from '../../../core/modules/cdn-invalidation/cdn-invalidation.js';
+import { invalidateAfterWrite } from '../../../core/modules/cdn-invalidation/invalidate-after-write.js';
 import { SharedCache } from '../../../core/modules/shared-cache/shared-cache.js';
 import { SocketSignal } from '../../../core/modules/socket-signal/socket-signal.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
@@ -275,11 +276,13 @@ export class RevisionComparisonV3Service {
             return created;
         });
 
-        // コミットのあと。どちらの失効も reject しない
-        const tags = calendarCacheTags([calendarId]);
+        // コミットのあと。どれも reject しない
         await Promise.all([
-            this.cdnInvalidation.invalidate({ tags }),
-            this.sharedCache.invalidate({ tags }),
+            invalidateAfterWrite({
+                cdnInvalidation: this.cdnInvalidation,
+                sharedCache: this.sharedCache,
+                tags: calendarCacheTags([calendarId]),
+            }),
             this.socketSignal.send({ type: 'timetable' }),
         ]);
         return result;
