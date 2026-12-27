@@ -67,11 +67,17 @@ export class CalendarQuery {
         return CalendarDtoBuilder.buildFromModel(model);
     }
 
-    /** 渡したカレンダーのうち、臨時の設定を持つもの（臨時ダイヤ）の id */
-    async findSpecialCalendarIds(params: { ids: string[] }): Promise<string[]> {
+    /** 渡したカレンダーのうち、臨時の設定を持つもの（臨時ダイヤ）の id。書き込みのトランザクションの中で読むときは manager を渡す */
+    async findSpecialCalendarIds(
+        params: { ids: string[] },
+        manager?: EntityManager,
+    ): Promise<string[]> {
         const { ids } = params;
         if (ids.length === 0) return [];
-        const rows = await this.calendarSpecialSettingRepository
+        const rows = await (
+            manager?.getRepository(CalendarSpecialSettingModel) ??
+            this.calendarSpecialSettingRepository
+        )
             .createQueryBuilder('setting')
             .select('setting.calendarId', 'calendarId')
             .where('setting.calendar_id IN (:...ids)', { ids })
@@ -98,32 +104,42 @@ export class CalendarQuery {
 
     /**
      * 臨時ダイヤ S の種類・親・運用の持ち方・S が運休させる運休日つきのダイヤを 1 回で読む。
-     * 臨時でなくても返す。カレンダーが無ければ、設定も親も無いので kind は regular になる
+     * 臨時でなくても返す。カレンダーが無ければ、設定も親も無いので kind は regular になる。
+     * 書き込みのトランザクションの中で読むときは manager を渡す
      */
-    async findOneSpecialDaySource(params: {
-        id: string;
-    }): Promise<SpecialDaySource> {
+    async findOneSpecialDaySource(
+        params: { id: string },
+        manager?: EntityManager,
+    ): Promise<SpecialDaySource> {
         const { id } = params;
+        const parentRepository =
+            manager?.getRepository(CalendarParentModel) ??
+            this.calendarParentRepository;
+        const settingRepository =
+            manager?.getRepository(CalendarSpecialSettingModel) ??
+            this.calendarSpecialSettingRepository;
+        const cancellationRepository =
+            manager?.getRepository(CalendarCancellationSourceModel) ??
+            this.calendarCancellationSourceRepository;
 
-        const [parents, setting, cancellations] = await Promise.all([
-            this.calendarParentRepository
-                .createQueryBuilder('parent')
-                .select('parent')
-                .where('parent.calendar_id = :id', { id })
-                .orderBy('parent.parent_calendar_id', 'ASC')
-                .getMany(),
-            this.calendarSpecialSettingRepository
-                .createQueryBuilder('setting')
-                .select('setting')
-                .where('setting.calendar_id = :id', { id })
-                .getOne(),
-            this.calendarCancellationSourceRepository
-                .createQueryBuilder('source')
-                .select('source')
-                .where('source.special_calendar_id = :id', { id })
-                .orderBy('source.cancellable_calendar_id', 'ASC')
-                .getMany(),
-        ]);
+        // 接続は 1 本なので並べても速くならず、トランザクションの中では pg が同時の問い合わせを許さなくなる
+        const parents = await parentRepository
+            .createQueryBuilder('parent')
+            .select('parent')
+            .where('parent.calendar_id = :id', { id })
+            .orderBy('parent.parent_calendar_id', 'ASC')
+            .getMany();
+        const setting = await settingRepository
+            .createQueryBuilder('setting')
+            .select('setting')
+            .where('setting.calendar_id = :id', { id })
+            .getOne();
+        const cancellations = await cancellationRepository
+            .createQueryBuilder('source')
+            .select('source')
+            .where('source.special_calendar_id = :id', { id })
+            .orderBy('source.cancellable_calendar_id', 'ASC')
+            .getMany();
 
         return {
             id,

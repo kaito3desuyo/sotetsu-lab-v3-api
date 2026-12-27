@@ -25,6 +25,7 @@ type AnyMock = MockedFunction<(...args: any[]) => any>;
 
 const mockItinerarySegmentQuery = {
     findManyByCalendarId: vi.fn() as AnyMock,
+    findManyLinksTo: vi.fn(async () => []) as AnyMock,
 };
 const mockTripBlockCommand = {
     replaceOneTripBlockByDomain: vi.fn() as AnyMock,
@@ -41,6 +42,8 @@ const mockSharedCache = {
 
 const mockCalendarQuery = {
     findChildCalendarIds: vi.fn() as AnyMock,
+    findSpecialCalendarIds: vi.fn(async () => []) as AnyMock,
+    findOneSpecialDaySource: vi.fn() as AnyMock,
 };
 
 const mockOperationQuery = {
@@ -785,6 +788,172 @@ describe('TripBlockV3Service - 次の運用の検め', () => {
                 },
             ] as never),
         ).rejects.toThrow('列車の途中で運番が替わる区間には');
+    });
+
+    describe('臨時の列車の「次の運用」', () => {
+        const segments: Record<string, ReturnType<typeof seg>[]> = {
+            parent: [seg('a', null), seg('p', null)],
+            S: [seg('s', null), seg('s2', null)],
+            other: [seg('x', null)],
+        };
+        const operationCalendars: Record<string, string> = {
+            op22K: 'parent',
+            op12K2: 'S',
+        };
+        const useSpecial = (operationMode: 'append' | 'replace' | 'none') => {
+            mockCalendarQuery.findSpecialCalendarIds.mockImplementation(
+                async ({ ids }: { ids: string[] }) =>
+                    ids.filter((id) => id === 'S'),
+            );
+            mockCalendarQuery.findOneSpecialDaySource.mockResolvedValue({
+                id: 'S',
+                kind: 'special',
+                parentCalendarIds: ['parent'],
+                operationMode,
+                cancelledCalendarIds: [],
+            });
+        };
+        const save = (
+            trips: {
+                calendarId: string;
+                lists: [id: string, operationId: string, next: string | null][];
+            }[],
+        ) =>
+            service.replaceOneTripBlock({
+                id: 'blk',
+                dto: {
+                    trips: trips.map(({ calendarId, lists }) => ({
+                        calendarId,
+                        tripOperationLists: lists.map(
+                            ([id, operationId, nextTripOperationListId]) => ({
+                                id,
+                                operationId,
+                                nextTripOperationListId,
+                            }),
+                        ),
+                    })),
+                } as never,
+            });
+
+        beforeEach(() => {
+            useSpecial('append');
+            mockOperationQuery.findCalendarIdByOperationIds.mockImplementation(
+                async ({ operationIds }: { operationIds: string[] }) =>
+                    operationIds.map((operationId) => ({
+                        operationId,
+                        calendarId: operationCalendars[operationId],
+                        tripCalendarId: null,
+                    })),
+            );
+            mockItinerarySegmentQuery.findManyByCalendarId.mockImplementation(
+                async ({ calendarId }: { calendarId: string }) =>
+                    segments[calendarId] ?? [],
+            );
+            vi.spyOn(
+                TripBlockDomainBuilder,
+                'buildFromReplaceDto',
+            ).mockReturnValue({} as never);
+            mockTripBlockCommand.replaceOneTripBlockByDomain.mockResolvedValue(
+                {},
+            );
+        });
+
+        afterEach(() => {
+            mockCalendarQuery.findSpecialCalendarIds.mockResolvedValue([]);
+            mockOperationQuery.findCalendarIdByOperationIds.mockResolvedValue(
+                [],
+            );
+        });
+
+        it('親の運用（22K）から、臨時ダイヤの運用（12K(2)）の区間へつなげる', async () => {
+            await expect(
+                save([{ calendarId: 'S', lists: [['a', 'op22K', 's']] }]),
+            ).resolves.toBeDefined();
+        });
+
+        it('臨時ダイヤの運用から、親の運用の区間へつなげる', async () => {
+            await expect(
+                save([{ calendarId: 'S', lists: [['s', 'op12K2', 'p']] }]),
+            ).resolves.toBeDefined();
+        });
+
+        it('臨時の設定はトランザクションの接続で読む', async () => {
+            await save([{ calendarId: 'S', lists: [['a', 'op22K', 's']] }]);
+            expect(
+                mockCalendarQuery.findSpecialCalendarIds,
+            ).toHaveBeenCalledWith(expect.anything(), txManager);
+            expect(
+                mockCalendarQuery.findOneSpecialDaySource,
+            ).toHaveBeenCalledWith({ id: 'S' }, txManager);
+        });
+
+        it('ダイヤをまたいで輪になる「次の運用」は拒む', async () => {
+            await expect(
+                save([
+                    {
+                        calendarId: 'S',
+                        lists: [
+                            ['a', 'op22K', 's'],
+                            ['s', 'op12K2', 'a'],
+                        ],
+                    },
+                ]),
+            ).rejects.toThrow('次の運用が輪になっています');
+        });
+
+        it('ダイヤをまたいで同じ区間を 2 つの区間が指すのは拒む', async () => {
+            await expect(
+                save([
+                    {
+                        calendarId: 'S',
+                        lists: [
+                            ['a', 'op22K', 's2'],
+                            ['s', 'op12K2', 's2'],
+                        ],
+                    },
+                ]),
+            ).rejects.toThrow(
+                'この区間はすでに別の区間の次の運用になっています',
+            );
+        });
+
+        it('その臨時の日に走らないダイヤの区間は、今までどおり拒む', async () => {
+            await expect(
+                save([{ calendarId: 'S', lists: [['a', 'op22K', 'x']] }]),
+            ).rejects.toThrow('次の運用は同じダイヤの運用の区間を選んで');
+        });
+
+        it('定期の列車から、臨時ダイヤの運用の区間へはつなげない', async () => {
+            await expect(
+                save([{ calendarId: 'parent', lists: [['a', 'op22K', 's']] }]),
+            ).rejects.toThrow('次の運用は同じダイヤの運用の区間を選んで');
+        });
+
+        it('別の臨時ダイヤの運用がすでに指している区間は、索引に当たる前に拒む', async () => {
+            mockItinerarySegmentQuery.findManyLinksTo.mockResolvedValueOnce([
+                { id: 'x', nextTripOperationListId: 'p' },
+            ]);
+            await expect(
+                save([{ calendarId: 'S', lists: [['s', 'op12K2', 'p']] }]),
+            ).rejects.toThrow(
+                'この区間はすでに別の区間の次の運用になっています',
+            );
+        });
+
+        it('定期の列車から外した「次」を、同じ保存で臨時の列車が指せる', async () => {
+            mockItinerarySegmentQuery.findManyByCalendarId.mockImplementation(
+                async ({ calendarId }: { calendarId: string }) =>
+                    calendarId === 'parent'
+                        ? [seg('a', null), seg('b', 'p'), seg('p', null)]
+                        : [],
+            );
+            await expect(
+                save([
+                    { calendarId: 'S', lists: [['a', 'op22K', 'p']] },
+                    { calendarId: 'parent', lists: [['b', 'op22K', null]] },
+                ]),
+            ).resolves.toBeDefined();
+        });
     });
 });
 

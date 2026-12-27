@@ -486,4 +486,35 @@ describe('CalendarQuery - findOneSpecialDaySource', () => {
             cancelledCalendarIds: [],
         });
     });
+
+    it('manager を渡すと、トランザクションの接続だけで読む', async () => {
+        const inTransaction: Record<string, unknown> = {
+            CalendarParentModel: repo('getMany', [{ parentCalendarId: 'p1' }]),
+            CalendarSpecialSettingModel: repo('getOne', {
+                operationMode: 'append',
+            }),
+            CalendarCancellationSourceModel: repo('getMany', []),
+        };
+        const manager = {
+            getRepository: (model: { name: string }) =>
+                inTransaction[model.name],
+        };
+        // 外の接続には何も無い。触れば createQueryBuilder が無くて落ちる
+        const outside = {} as never;
+        const query = new CalendarQuery(
+            outside,
+            outside,
+            outside,
+            outside,
+            outside,
+        );
+
+        expect(
+            await query.findOneSpecialDaySource({ id: 'S' }, manager as never),
+        ).toMatchObject({
+            kind: 'special',
+            parentCalendarIds: ['p1'],
+            operationMode: 'append',
+        });
+    });
 });

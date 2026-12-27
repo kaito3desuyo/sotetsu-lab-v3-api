@@ -89,4 +89,22 @@ export class ItinerarySegmentQuery {
             ];
         });
     }
+
+    /** 渡した区間を「次の運用」に指している区間。ダイヤでは絞らない（「次」の一意索引もダイヤをまたぐ） */
+    async findManyLinksTo(
+        params: { tripOperationListIds: string[] },
+        manager: EntityManager,
+    ): Promise<{ id: string; nextTripOperationListId: string }[]> {
+        const { tripOperationListIds } = params;
+        if (tripOperationListIds.length === 0) return [];
+        return manager
+            .getRepository(TripOperationListModel)
+            .createQueryBuilder('tol')
+            .select('tol.id', 'id')
+            .addSelect('tol.nextTripOperationListId', 'nextTripOperationListId')
+            .where('tol.nextTripOperationListId IN (:...ids)', {
+                ids: tripOperationListIds,
+            })
+            .getRawMany();
+    }
 }
