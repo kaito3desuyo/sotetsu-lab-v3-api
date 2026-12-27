@@ -29,6 +29,8 @@ export class NextOperationPolicy {
         segments: ItinerarySegment[];
         /** 同じ書き込みで消える既存の区間（無いものとして数える） */
         removedIds?: string[];
+        /** segments の外（ほかの臨時ダイヤの運用など）から張られている「次の運用」。重なりを見つけるために使う */
+        linksFromOutside?: { id: string; nextTripOperationListId: string }[];
         proposed: ProposedNextSegment[];
     }): void {
         const { proposed } = params;
@@ -39,6 +41,10 @@ export class NextOperationPolicy {
         const after = new Map(
             existing.map((o) => [o.id, o.nextTripOperationListId]),
         );
+        for (const o of params.linksFromOutside ?? []) {
+            if (removed.has(o.id) || after.has(o.id)) continue;
+            after.set(o.id, o.nextTripOperationListId);
+        }
         for (const p of proposed) {
             if (p.nextTripOperationListId === undefined) continue;
             if (p.nextTripOperationListId !== null) {

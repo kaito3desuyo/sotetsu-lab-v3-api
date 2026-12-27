@@ -9,10 +9,12 @@ import { SocketSignal } from '../../../core/modules/socket-signal/socket-signal.
 import { secondsOfServiceDay } from '../../../core/utils/datetime.js';
 import { UseCaseError } from '../../../core/classes/custom-error.js';
 import { parseSelection } from '../../../core/utils/selection/parse-selection.js';
+import type { ItinerarySegment } from '../../operation/domain/itinerary-link-rule.domain.js';
 import { NextOperationPolicy } from '../../operation/domain/next-operation-policy.domain.js';
 import { OperationQuery } from '../../operation/infrastructure/queries/operation.query.js';
 import { ItinerarySegmentQuery } from '../../operation/infrastructure/queries/itinerary-segment.query.js';
 import { Trips } from '../../trip/domain/trip.domain.js';
+import { specialDayOperationCalendarIds } from '../../calendar/domain/special-day.js';
 import { CalendarQuery } from '../../calendar/infrastructure/queries/calendar.query.js';
 import { lockTimetableWrites } from '../../calendar/usecase/timetable-write-lock.js';
 import { TripBlock } from '../domain/trip-block.domain.js';
@@ -148,7 +150,7 @@ export class TripBlockV3Service {
     }
 
     /**
-     * 書き込む区間の「次の運用」を、そのダイヤの区間と突き合わせて検める。
+     * 書き込む区間の「次の運用」を、その区間が走る日の運用のダイヤの区間と突き合わせて検める。
      * 決まり 1 の判定は、送られた区間（運番・駅・時刻・列車のまとまり）で組み直す。
      * blockKeys は trips と同じ並びで、各列車が属するまとまりの id（新しいまとまりは仮の名前）
      */
@@ -191,38 +193,117 @@ export class TripBlockV3Service {
                   )
             ).map((o) => [o.operationId, o.calendarId]),
         );
-        // ダイヤごとに、送られた列と、その列の運用の組を束ねる
+        const operationCalendarOf = (
+            trip: TripLike,
+            list: ListLike,
+        ): string | null =>
+            (list.operationId
+                ? operationCalendars.get(list.operationId)
+                : undefined) ?? trip.calendarId;
+        const specialIds = new Set(
+            await this.calendarQuery.findSpecialCalendarIds(
+                {
+                    ids: [
+                        ...new Set(
+                            [
+                                ...trips.map((t) => t.calendarId),
+                                ...operationCalendars.values(),
+                            ].filter((id): id is string => !!id),
+                        ),
+                    ],
+                },
+                manager,
+            ),
+        );
+        // その区間が走る日ごとに束ねる。運用か列車のダイヤが臨時ならその臨時の日、どちらも定期なら運用のダイヤの日。
+        // 選ぶ順は「次の運用」の候補（client が渡す asSpecial）と同じ
         type Item = { trip: TripLike; block: string; lists: ListLike[] };
-        const byCalendar = new Map<string, Item[]>();
+        const byDay = new Map<
+            string,
+            { calendarIds: Set<string>; items: Item[] }
+        >();
         trips.forEach((trip, i) => {
             const groups = new Map<string, ListLike[]>();
             for (const o of trip.tripOperationLists ?? []) {
-                const calendarId =
-                    (o.operationId
-                        ? operationCalendars.get(o.operationId)
-                        : undefined) ?? trip.calendarId;
+                const calendarId = operationCalendarOf(trip, o);
                 if (!calendarId) continue;
-                groups.set(calendarId, [...(groups.get(calendarId) ?? []), o]);
+                const day =
+                    !specialIds.has(calendarId) &&
+                    trip.calendarId &&
+                    specialIds.has(trip.calendarId)
+                        ? trip.calendarId
+                        : calendarId;
+                if (!byDay.has(day)) {
+                    byDay.set(day, { calendarIds: new Set(), items: [] });
+                }
+                byDay.get(day)!.calendarIds.add(calendarId);
+                groups.set(day, [...(groups.get(day) ?? []), o]);
             }
-            for (const [calendarId, lists] of groups) {
-                byCalendar.set(calendarId, [
-                    ...(byCalendar.get(calendarId) ?? []),
-                    { trip, block: blockKeys[i], lists },
-                ]);
+            for (const [day, lists] of groups) {
+                byDay
+                    .get(day)!
+                    .items.push({ trip, block: blockKeys[i], lists });
             }
         });
-        for (const [calendarId, items] of byCalendar) {
-            const existing =
-                await this.itinerarySegmentQuery.findManyByCalendarId(
-                    { calendarId },
+        // 同じ書き込みの別の日の束で変わる「次の運用」も、書き込み後の値で数える
+        const sentNext = new Map(
+            trips
+                .flatMap((t) => t.tripOperationLists ?? [])
+                .flatMap((o) =>
+                    o.id && o.nextTripOperationListId !== undefined
+                        ? [[o.id, o.nextTripOperationListId] as const]
+                        : [],
+                ),
+        );
+        const linksToTargets = (
+            await this.itinerarySegmentQuery.findManyLinksTo(
+                {
+                    tripOperationListIds: [
+                        ...new Set(
+                            trips
+                                .flatMap((t) => t.tripOperationLists ?? [])
+                                .map((o) => o.nextTripOperationListId)
+                                .filter((id): id is string => !!id),
+                        ),
+                    ],
+                },
+                manager,
+            )
+        ).filter((o) => !sentNext.has(o.id));
+        for (const [day, { calendarIds, items }] of byDay) {
+            // 臨時の日は、親の運用と臨時ダイヤの運用の間でも車両が移る。両方の区間と突き合わせる
+            if (specialIds.has(day)) {
+                const source = await this.calendarQuery.findOneSpecialDaySource(
+                    { id: day },
                     manager,
                 );
+                for (const id of specialDayOperationCalendarIds(source)) {
+                    calendarIds.add(id);
+                }
+            }
+            const existing: ItinerarySegment[] = [];
+            for (const calendarId of [...calendarIds].sort()) {
+                const segments =
+                    await this.itinerarySegmentQuery.findManyByCalendarId(
+                        { calendarId },
+                        manager,
+                    );
+                existing.push(
+                    ...segments.map((o) => {
+                        const next = sentNext.get(o.id);
+                        return next === undefined
+                            ? o
+                            : { ...o, nextTripOperationListId: next };
+                    }),
+                );
+            }
             const operationNumbers = new Map(
                 existing.map((o) => [o.operationId, o.operationNumber]),
             );
             NextOperationPolicy.validate({
                 segments: existing,
                 removedIds,
+                linksFromOutside: linksToTargets,
                 proposed: items.flatMap(({ trip, block, lists }) =>
                     lists.map((o) => {
                         const departure = trip.times?.find(
