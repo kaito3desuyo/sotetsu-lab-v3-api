@@ -79,11 +79,14 @@ describe('SpecialTimetableV3Service', () => {
             cdn: {
                 invalidate: vi.fn(async () => {
                     calls.push('cdn');
+                    return true;
                 }),
             },
             shared: {
-                invalidate: vi.fn(async () => {
+                forgetWrite: vi.fn(async () => undefined),
+                invalidateAfterWrite: vi.fn(async () => {
                     calls.push('shared');
+                    return new Map();
                 }),
             },
             socket: {
@@ -208,9 +211,11 @@ describe('SpecialTimetableV3Service', () => {
         expect(deps.cdn.invalidate).toHaveBeenCalledWith({
             tags: expect.arrayContaining(tags),
         });
-        expect(deps.shared.invalidate).toHaveBeenCalledWith({
-            tags: expect.arrayContaining(tags),
-        });
+        expect(deps.shared.invalidateAfterWrite).toHaveBeenCalledWith(
+            expect.objectContaining({
+                tags: expect.arrayContaining(tags),
+            }),
+        );
         expect(deps.socket.send).toHaveBeenCalledWith({ type: 'timetable' });
         expect(result).toEqual({ id: specialId });
     });
@@ -225,7 +230,7 @@ describe('SpecialTimetableV3Service', () => {
         expect(deps.repository.save).not.toHaveBeenCalled();
         expect(deps.trips.moveTrips).not.toHaveBeenCalled();
         expect(deps.cdn.invalidate).not.toHaveBeenCalled();
-        expect(deps.shared.invalidate).not.toHaveBeenCalled();
+        expect(deps.shared.invalidateAfterWrite).not.toHaveBeenCalled();
         expect(deps.socket.send).not.toHaveBeenCalled();
         vi.restoreAllMocks();
     });
@@ -461,7 +466,7 @@ describe('SpecialTimetableV3Service', () => {
             ]),
         });
         expect(deps.cdn.invalidate).toHaveBeenCalledTimes(1);
-        expect(deps.shared.invalidate).toHaveBeenCalledTimes(1);
+        expect(deps.shared.invalidateAfterWrite).toHaveBeenCalledTimes(1);
         expect(deps.socket.send).toHaveBeenCalledTimes(1);
     });
 

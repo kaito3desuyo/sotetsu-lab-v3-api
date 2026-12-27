@@ -119,8 +119,11 @@ describe('RegularTimetableV3Service', () => {
                     calls.push('copyMemos');
                 }),
             },
-            cdn: { invalidate: vi.fn(async () => undefined) },
-            shared: { invalidate: vi.fn(async () => undefined) },
+            cdn: { invalidate: vi.fn(async () => true) },
+            shared: {
+                invalidateAfterWrite: vi.fn(async () => new Map()),
+                forgetWrite: vi.fn(async () => undefined),
+            },
             socket: { send: vi.fn(async () => undefined) },
         };
     }
@@ -224,7 +227,9 @@ describe('RegularTimetableV3Service', () => {
             ]),
         );
         expect(tags).toHaveLength(4);
-        expect(deps.shared.invalidate).toHaveBeenCalledWith({ tags });
+        expect(deps.shared.invalidateAfterWrite).toHaveBeenCalledWith(
+            expect.objectContaining({ tags }),
+        );
         expect(deps.socket.send).toHaveBeenCalledWith({ type: 'timetable' });
 
         expect(result.ended).toEqual([
@@ -264,7 +269,7 @@ describe('RegularTimetableV3Service', () => {
         expect(deps.repository.save).not.toHaveBeenCalled();
         expect(deps.operations.insertMany).not.toHaveBeenCalled();
         expect(deps.cdn.invalidate).not.toHaveBeenCalled();
-        expect(deps.shared.invalidate).not.toHaveBeenCalled();
+        expect(deps.shared.invalidateAfterWrite).not.toHaveBeenCalled();
         expect(deps.socket.send).not.toHaveBeenCalled();
     });
 

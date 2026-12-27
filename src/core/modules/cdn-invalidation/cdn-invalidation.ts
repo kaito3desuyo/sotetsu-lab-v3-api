@@ -24,8 +24,9 @@ export const CDN_INVALIDATION_CLIENT_CONFIG = {
 /**
  * 書き込みで古くなった画面の CDN キャッシュを、タグを指定して捨てる。
  * タグは `#` を頭に付けたパスとして CloudFront の失効に渡す（client が応答に付けたタグと突き合わせて捨てられる）。
- * 失敗しても書き込みは成功のまま返したいので、例外を投げずにログだけ残す。
- * 配信の ID（CDN_DISTRIBUTION_ID）が無い（テスト・手元）か、タグが無いなら何もしない。
+ * 失敗しても書き込みは成功のまま返したいので、例外を投げずにログを残して false を返す。
+ * 配信の ID（CDN_DISTRIBUTION_ID）が無い（テスト・手元）か、タグが無いなら何もしない（true）。
+ * ダイヤの書き込みからは直接呼ばず、回数を抑える invalidateAfterWrite を通す。
  */
 @Injectable()
 export class CdnInvalidation {
@@ -37,16 +38,16 @@ export class CdnInvalidation {
             client ?? new CloudFrontClient(CDN_INVALIDATION_CLIENT_CONFIG);
     }
 
-    async invalidate(params: { tags: readonly string[] }): Promise<void> {
+    async invalidate(params: { tags: readonly string[] }): Promise<boolean> {
         // Set・env の読み取りも含め、何が起きても reject しない（書き込みを失敗にしないため）
         try {
             const distributionId = process.env.CDN_DISTRIBUTION_ID;
             if (!distributionId) {
-                return;
+                return true;
             }
             const tags = [...new Set(params.tags)];
             if (tags.length === 0) {
-                return;
+                return true;
             }
 
             await this.#client.send(
@@ -63,11 +64,13 @@ export class CdnInvalidation {
                     },
                 }),
             );
+            return true;
         } catch (e) {
             const error = e instanceof Error ? e : new Error(String(e));
             this.#logger.warn(
                 `CDN の失効に失敗しました: ${error.name} ${error.message}`,
             );
+            return false;
         }
     }
 }

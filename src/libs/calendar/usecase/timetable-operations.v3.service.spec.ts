@@ -111,8 +111,11 @@ describe('TimetableOperationsV3Service', () => {
                     calls.push('deleteOperations');
                 }),
             },
-            cdn: { invalidate: vi.fn(async () => undefined) },
-            shared: { invalidate: vi.fn(async () => undefined) },
+            cdn: { invalidate: vi.fn(async () => true) },
+            shared: {
+                invalidateAfterWrite: vi.fn(async () => new Map()),
+                forgetWrite: vi.fn(async () => undefined),
+            },
             socket: { send: vi.fn(async () => undefined) },
         };
     }
@@ -182,9 +185,11 @@ describe('TimetableOperationsV3Service', () => {
         expect(deps.cdn.invalidate).toHaveBeenCalledWith({
             tags: expect.arrayContaining(tags),
         });
-        expect(deps.shared.invalidate).toHaveBeenCalledWith({
-            tags: expect.arrayContaining(tags),
-        });
+        expect(deps.shared.invalidateAfterWrite).toHaveBeenCalledWith(
+            expect.objectContaining({
+                tags: expect.arrayContaining(tags),
+            }),
+        );
         expect(deps.socket.send).toHaveBeenCalledTimes(1);
     });
 

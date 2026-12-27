@@ -51,13 +51,19 @@ const cdnInvalidate = vi.fn();
 const sharedInvalidate = vi.fn();
 const cachePorts = [
     { provide: CdnInvalidation, useValue: { invalidate: cdnInvalidate } },
-    { provide: SharedCache, useValue: { invalidate: sharedInvalidate } },
+    {
+        provide: SharedCache,
+        useValue: {
+            invalidateAfterWrite: sharedInvalidate,
+            forgetWrite: vi.fn(async () => undefined),
+        },
+    },
 ];
 
 describe('TripBlockCliService.copyTripBlocks', () => {
     beforeEach(() => {
-        cdnInvalidate.mockReset().mockResolvedValue(undefined);
-        sharedInvalidate.mockReset().mockResolvedValue(true);
+        cdnInvalidate.mockReset().mockResolvedValue(true);
+        sharedInvalidate.mockReset().mockResolvedValue(new Map());
     });
 
     it('列車をコピー先のダイヤに付け替え、運用は同じ番号のものへ、無ければ外す', async () => {
@@ -196,8 +202,8 @@ describe('TripBlockCliService.copyTripBlocks のキャッシュの破棄', () =>
         ).get(TripBlockCliService);
 
     beforeEach(() => {
-        cdnInvalidate.mockReset().mockResolvedValue(undefined);
-        sharedInvalidate.mockReset().mockResolvedValue(true);
+        cdnInvalidate.mockReset().mockResolvedValue(true);
+        sharedInvalidate.mockReset().mockResolvedValue(new Map());
         vi.spyOn(console, 'log').mockImplementation(() => undefined);
     });
 
@@ -207,9 +213,11 @@ describe('TripBlockCliService.copyTripBlocks のキャッシュの破棄', () =>
         expect(cdnInvalidate).toHaveBeenCalledWith({
             tags: ['calendar:to-cal'],
         });
-        expect(sharedInvalidate).toHaveBeenCalledWith({
-            tags: ['calendar:to-cal'],
-        });
+        expect(sharedInvalidate).toHaveBeenCalledWith(
+            expect.objectContaining({
+                tags: ['calendar:to-cal'],
+            }),
+        );
         expect(bulkCreate.mock.invocationCallOrder[0]).toBeLessThan(
             sharedInvalidate.mock.invocationCallOrder[0],
         );

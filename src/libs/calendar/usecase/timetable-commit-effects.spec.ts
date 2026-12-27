@@ -11,8 +11,11 @@ const changes: TimetableChanges = {
 
 describe('TimetableCommitEffects', () => {
     function make() {
-        const cdn = { invalidate: vi.fn(async () => undefined) };
-        const shared = { invalidate: vi.fn(async () => undefined) };
+        const cdn = { invalidate: vi.fn(async () => true) };
+        const shared = {
+            invalidateAfterWrite: vi.fn(async () => new Map<string, number>()),
+            forgetWrite: vi.fn(async () => undefined),
+        };
         const socket = { send: vi.fn(async () => undefined) };
         const effects = new TimetableCommitEffects(
             cdn as never,
@@ -35,7 +38,9 @@ describe('TimetableCommitEffects', () => {
             'sighting-date:2020-01-01',
         ];
         expect(cdn.invalidate).toHaveBeenCalledWith({ tags });
-        expect(shared.invalidate).toHaveBeenCalledWith({ tags });
+        expect(shared.invalidateAfterWrite).toHaveBeenCalledWith(
+            expect.objectContaining({ tags }),
+        );
         expect(socket.send).toHaveBeenCalledWith({ type: 'timetable' });
     });
 
@@ -43,7 +48,7 @@ describe('TimetableCommitEffects', () => {
         const { cdn, shared, socket, effects } = make();
         vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
         cdn.invalidate.mockRejectedValue(new Error('cdn'));
-        shared.invalidate.mockRejectedValue(new Error('shared'));
+        shared.invalidateAfterWrite.mockRejectedValue(new Error('shared'));
         socket.send.mockRejectedValue(new Error('socket'));
 
         await expect(effects.afterCommit(changes)).resolves.toBeUndefined();

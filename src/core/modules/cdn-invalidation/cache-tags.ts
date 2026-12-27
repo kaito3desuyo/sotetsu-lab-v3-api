@@ -1,12 +1,18 @@
 import dayjs from 'dayjs';
 import { getBaseDate } from '../../utils/datetime.js';
 
+const CALENDAR_TAG_PREFIX = 'calendar:';
+
 /**
  * 画面の CDN キャッシュに付けるタグ。形は client と同じにする（client が応答に付けるタグと突き合わせて捨てるため）。
  * calendarId は大文字小文字が揺れるので、全体を小文字にそろえる。
  */
 export function calendarCacheTag(calendarId: string): string {
-    return `calendar:${calendarId.toLowerCase()}`;
+    return `${CALENDAR_TAG_PREFIX}${calendarId.toLowerCase()}`;
+}
+
+export function isCalendarCacheTag(tag: string): boolean {
+    return tag.startsWith(CALENDAR_TAG_PREFIX);
 }
 
 /** date は 4 時区切りの運行日（YYYY-MM-DD）。 */

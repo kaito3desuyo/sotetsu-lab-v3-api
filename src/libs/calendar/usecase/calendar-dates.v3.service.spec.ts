@@ -88,8 +88,11 @@ describe('CalendarDatesV3Service', () => {
                     return current;
                 }),
             },
-            cdn: { invalidate: vi.fn(async () => undefined) },
-            shared: { invalidate: vi.fn(async () => undefined) },
+            cdn: { invalidate: vi.fn(async () => true) },
+            shared: {
+                invalidateAfterWrite: vi.fn(async () => new Map()),
+                forgetWrite: vi.fn(async () => undefined),
+            },
             socket: { send: vi.fn(async () => undefined) },
         };
     }
@@ -197,9 +200,11 @@ describe('CalendarDatesV3Service', () => {
             `calendar:${REGULAR}`,
             'sighting-date:2026-10-01',
         ]);
-        expect(deps.shared.invalidate).toHaveBeenCalledWith({
-            tags: tagsOf(),
-        });
+        expect(deps.shared.invalidateAfterWrite).toHaveBeenCalledWith(
+            expect.objectContaining({
+                tags: tagsOf(),
+            }),
+        );
         expect(deps.socket.send).toHaveBeenCalledWith({ type: 'timetable' });
     });
 
@@ -232,7 +237,7 @@ describe('CalendarDatesV3Service', () => {
         expect(deps.repository.delete).not.toHaveBeenCalled();
         expect(deps.dates.setMemos).not.toHaveBeenCalled();
         expect(deps.cdn.invalidate).not.toHaveBeenCalled();
-        expect(deps.shared.invalidate).not.toHaveBeenCalled();
+        expect(deps.shared.invalidateAfterWrite).not.toHaveBeenCalled();
         expect(deps.socket.send).not.toHaveBeenCalled();
     });
 

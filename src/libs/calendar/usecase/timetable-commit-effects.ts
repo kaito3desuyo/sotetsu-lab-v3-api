@@ -5,6 +5,7 @@ import {
     pastDateCacheTags,
 } from '../../../core/modules/cdn-invalidation/cache-tags.js';
 import { CdnInvalidation } from '../../../core/modules/cdn-invalidation/cdn-invalidation.js';
+import { invalidateAfterWrite } from '../../../core/modules/cdn-invalidation/invalidate-after-write.js';
 import { SharedCache } from '../../../core/modules/shared-cache/shared-cache.js';
 import { SocketSignal } from '../../../core/modules/socket-signal/socket-signal.js';
 import type { TimetableChanges } from '../domain/timetable-policy.domain.js';
@@ -45,9 +46,12 @@ export class TimetableCommitEffects {
             }
         };
         await Promise.all([
-            safe('CDN の失効', () => this.cdnInvalidation.invalidate({ tags })),
-            safe('共有キャッシュの失効', () =>
-                this.sharedCache.invalidate({ tags }),
+            safe('CDN と共有キャッシュの失効', () =>
+                invalidateAfterWrite({
+                    cdnInvalidation: this.cdnInvalidation,
+                    sharedCache: this.sharedCache,
+                    tags,
+                }),
             ),
             safe('socket への合図', () =>
                 this.socketSignal.send({ type: 'timetable' }),
