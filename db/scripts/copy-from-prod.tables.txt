@@ -5,7 +5,10 @@
 
 # --- 写す（公共のデータ。設定の性格を持つ feature_flags・calendar_dates・migrations も含む）---
 copy agencies
+copy calendar_cancellation_sources
 copy calendar_dates
+copy calendar_parents
+copy calendar_special_settings
 copy calendars
 copy feature_flags
 copy formations
@@ -15,6 +18,7 @@ copy operation_sighting_invalidations
 copy operation_sighting_latest_caches
 copy operation_sightings
 copy operations
+copy revision_dismissed_trips
 copy route_station_lists
 copy routes
 copy services
@@ -26,6 +30,7 @@ copy trip_classes
 copy trip_operation_lists
 copy trips
 copy vehicle_formations
+copy vehicle_modifications
 copy vehicles
 
 # --- 写さない（利用者の id・IP・メール・投稿者を持つ表など）。auth・storage などの中身はそもそも public ではないので写さない ---
