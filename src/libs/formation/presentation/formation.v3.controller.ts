@@ -26,6 +26,20 @@ import { FormationNumberParam } from '../usecase/params/formation-number.param.j
 export class FormationV3Controller {
     constructor(private readonly formationV3Service: FormationV3Service) {}
 
+    /**
+     * 全期間の編成の行を返す（引退した編成も含む）。
+     * `include`・`fields` は期間の取得と同じ（docs/adr/0010-v3-include-and-fields.md）。
+     * 件数に上限が無いので、`include` を省くと関連を結合しない。
+     */
+    @Get()
+    @CacheControl(CACHE_CONTROL.MASTER)
+    async findMany(
+        @Query('include') include?: unknown,
+        @Query('fields') fields?: unknown,
+    ): Promise<Record<string, unknown>[]> {
+        return this.formationV3Service.findMany({ include, fields });
+    }
+
     /** `include`・`fields` で返す関連・列を選べる（docs/adr/0010-v3-include-and-fields.md） */
     @Get('/as/of/:date')
     @CacheControl(CACHE_CONTROL.MASTER)

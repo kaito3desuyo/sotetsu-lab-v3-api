@@ -11,6 +11,7 @@ import { FormationFindManyBySpecificPeriodParam } from './params/formation-find-
 type AnyMock = MockedFunction<(...args: any[]) => any>;
 
 const mockFormationQuery = {
+    findManyWithSelection: vi.fn() as AnyMock,
     findManyBySpecificDate: vi.fn() as AnyMock,
     findManyBySpecificDateWithSelection: vi.fn() as AnyMock,
     findManyBySpecificPeriod: vi.fn() as AnyMock,
@@ -111,6 +112,21 @@ describe('FormationV3Service - 選択', () => {
                 endDate: '2026-10-24',
                 include: 'operationSightings',
             }),
+        ).rejects.toThrow(BadRequestException);
+    });
+
+    it('全期間: include を省いても関連を結合しない', async () => {
+        mockFormationQuery.findManyWithSelection.mockResolvedValue([]);
+        await service.findMany({});
+        expect(mockFormationQuery.findManyWithSelection).toHaveBeenCalledWith({
+            paths: new Set(),
+            fields: new Map(),
+        });
+    });
+
+    it('全期間: 木に無い道筋は 400', async () => {
+        await expect(
+            service.findMany({ include: 'operationSightings' }),
         ).rejects.toThrow(BadRequestException);
     });
 

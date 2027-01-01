@@ -19,6 +19,7 @@ vi.mock('../../../core/modules/auth/auth.guard.js', () => ({
 describe('FormationV3Controller（日付・期間の検証）', () => {
     let app: NestExpressApplication;
     const service = {
+        findMany: vi.fn(),
         findManyBySpecificDate: vi.fn(),
         findManyBySpecificPeriod: vi.fn(),
         findManyByFormationNumber: vi.fn(),
@@ -48,12 +49,24 @@ describe('FormationV3Controller（日付・期間の検証）', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        service.findMany.mockResolvedValue([]);
         service.findManyBySpecificDate.mockResolvedValue([]);
         service.findManyBySpecificPeriod.mockResolvedValue([]);
         service.findManyByFormationNumber.mockResolvedValue([]);
     });
 
     const UNPROCESSABLE = validationPipeOptions.errorHttpStatusCode;
+
+    it('/ は include・fields を渡す', async () => {
+        const res = await request(app.getHttpServer()).get(
+            '/?include=&fields[formation]=formationNumber,endDate',
+        );
+        expect(res.status).toBe(200);
+        expect(service.findMany).toHaveBeenCalledWith({
+            include: '',
+            fields: { formation: 'formationNumber,endDate' },
+        });
+    });
 
     it('/as/of/:date は日付を渡す', async () => {
         const res = await request(app.getHttpServer()).get(

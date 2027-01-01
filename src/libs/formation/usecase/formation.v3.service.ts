@@ -19,6 +19,22 @@ export class FormationV3Service {
         private readonly formationModificationsCommand: FormationModificationsCommand,
     ) {}
 
+    /** 全期間の編成の行。`include` を省いたら空の指定と同じに扱い、関連を結合しない */
+    async findMany(params: {
+        include?: unknown;
+        fields?: unknown;
+    }): Promise<Record<string, unknown>[]> {
+        const { include = '', fields } = params;
+        const selection = parseSelection(
+            { include, fields },
+            FORMATIONS_BY_PERIOD_SELECTION_TREE,
+        );
+        if (!selection) {
+            throw new UnexpectedError('include の解釈に失敗しました');
+        }
+        return this.formationQuery.findManyWithSelection(selection);
+    }
+
     /** `include`・`fields` があれば選んだ関連・列だけを返す（docs/adr/0010-v3-include-and-fields.md） */
     async findManyBySpecificDate(params: {
         date: string;

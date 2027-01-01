@@ -51,7 +51,7 @@ export const FORMATIONS_AS_OF_SELECTION_TREE = defineSelectionTree({
     },
 });
 
-/** `GET /v3/formations/from/:startDate/to/:endDate` の `include`・`fields` で選べる範囲 */
+/** `GET /v3/formations`・`GET /v3/formations/from/:startDate/to/:endDate` の `include`・`fields` で選べる範囲 */
 export const FORMATIONS_BY_PERIOD_SELECTION_TREE = defineSelectionTree({
     ...FORMATION_ROOT,
     relations: {

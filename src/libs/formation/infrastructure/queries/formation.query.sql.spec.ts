@@ -125,6 +125,26 @@ describe('FormationQuery - 発行する SQL', () => {
         `);
     });
 
+    it('findManyWithSelection は期間で絞らない', async () => {
+        await query.findManyWithSelection(
+            parseSelection(
+                {
+                    include: '',
+                    fields: { formation: 'formationNumber,endDate' },
+                },
+                FORMATIONS_BY_PERIOD_SELECTION_TREE,
+            )!,
+        );
+        expect(captured).toMatchInlineSnapshot(`
+          [
+            {
+              "parameters": {},
+              "sql": "SELECT "formation"."id" AS "formation_id", "formation"."formationNumber" AS "formation_formationNumber", "formation"."endDate" AS "formation_endDate" FROM "formations" "formation" ORDER BY to_number(formation.vehicle_type, '9999999999999999') ASC, to_number(formation.formation_number, '9999999999999999') ASC, "formation_id" ASC",
+            },
+          ]
+        `);
+    });
+
     it('findManyBySpecificPeriodWithSelection', async () => {
         await query.findManyBySpecificPeriodWithSelection(
             { startDate: '2026-10-01', endDate: '2026-10-31' },
