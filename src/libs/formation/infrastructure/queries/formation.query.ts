@@ -116,6 +116,32 @@ export class FormationQuery {
         );
     }
 
+    /**
+     * 全期間の行を `findManyBySpecificPeriod` と同じ並びで、`include`・`fields` で選んだ関連・列だけ返す
+     * （期間の取得と同じ木。docs/adr/0010-v3-include-and-fields.md）。同じ編成番号の行は id で安定させる。
+     */
+    async findManyWithSelection(
+        selection: Selection,
+    ): Promise<Record<string, unknown>[]> {
+        const tree = FORMATIONS_BY_PERIOD_SELECTION_TREE;
+
+        const qb = this.formationRepository
+            .createQueryBuilder('formation')
+            .select(selectColumns('formation', tree, selection));
+        this.#orderByVehicleTypeAndNumber(qb).addOrderBy('formation.id', 'ASC');
+        if (selection.paths.has('agency')) {
+            qb.leftJoin('formation.agency', 'agency').addSelect(
+                selectColumns('agency', tree.relations.agency, selection),
+            );
+        }
+        this.#joinVehicleFormations(qb, selection);
+
+        const models = await qb.getMany();
+        return models.map((model) =>
+            serializeSelection(model, tree, selection),
+        );
+    }
+
     /** 編成番号の全期間の行を、始まりの日の古い順（空が先）に返す */
     async findManyByFormationNumber(params: {
         formationNumber: string;
